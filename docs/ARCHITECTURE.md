@@ -114,9 +114,9 @@ A recording passes through these stages, each a separate function with its own t
 
 1. **Decode** to 16 kHz mono as a stream, in bounded buffers. Decoder time, memory and output are limited too.
 2. **Limit** the duration while decoding (section 9). Samples beyond the limit are never produced.
-3. **Normalise** loudness, block by block.
+3. **Normalise** loudness, block by block. Decoded audio lives in a private temporary file, not in memory.
 4. **Detect speech.** No speech gives an empty transcript with the reason `no_speech`. Detection only answers yes or no and never cuts words out. In our test, cutting silence before recognition lost whole phrases: 10 of 97 noisy recordings came back empty.
-5. **Plan**: choose the model (section 8).
+5. **Plan**: choose the model (section 8). If the caller named no language, a small detector listens to the first 30 seconds before the plan is made.
 6. **Segment** long audio at quiet places, within the window the engine declares.
 7. **Recognise** in a worker.
 8. **Assemble** segments and record coverage.
@@ -188,6 +188,9 @@ Engines have entries of the same kind. An engine pack names its target platform,
 3. Drop variants that do not fit the memory cap.
 4. Rank by the profile: measured accuracy for the language, or measured speed.
 5. If the best model is not installed, use the best installed one and offer the better one.
+6. If nothing suitable is installed, start with the smallest download, so the first result comes quickly. Then install the best model in the background.
+
+Vocabulary is a hint. A model that cannot use it stays eligible, and the plan says that the hint was ignored.
 
 The plan carries its reasons, so `status` can answer "why this model".
 

@@ -29,7 +29,7 @@ Every message is one line of UTF-8 JSON that ends with `\n`. A line is at most 1
 | `done` | Last message of a successful request | `id`, `language`, `speech` true or false |
 | `error` | Last message of a failed request, or instead of `ready` | `id` if known, `code`, `message` |
 
-Capabilities in version 1: `language_detection`, `punctuation`, `timestamps`, `vocabulary`. Speech detection is mandatory and is not listed: a worker answers `speech: false` with no segments when it hears no speech.
+Capabilities in version 1: `language_detection`, `punctuation`, `timestamps`, `vocabulary`, `identify`. Speech detection is mandatory and is not listed: a worker answers `speech: false` with no segments when it hears no speech.
 
 `max_seconds` is the longest audio of one request. The core splits longer recordings at quiet places.
 
@@ -44,6 +44,7 @@ Capabilities in version 1: `language_detection`, `punctuation`, `timestamps`, `v
 - Exactly `samples` values follow: signed 16-bit little-endian, mono, 16 kHz.
 - `languages` holds the allowed languages, the most likely first. One entry fixes the language. An empty list means every language of the model.
 - `vocabulary` may be empty: at most 200 phrases of at most 80 characters. A worker without the capability receives an empty list.
+- A worker with the capability `identify` also accepts `{"type":"identify","id":"8","samples":480000,"languages":[]}` followed by audio. It answers with `language` and `done`, without segments. An empty list means every language the detector knows. Such a worker may be started without the asset `model`; then it accepts only `identify`, and `languages` in `ready` lists what the detector knows.
 - Closing standard input ends the worker with exit code 0. There is no cancel message: the core kills the process.
 
 ## Error codes of a worker

@@ -1,0 +1,40 @@
+{
+  "id": "language-detector",
+  "title": "TinyLID",
+  "kind": "detector",
+  "engine": "tinyasr",
+  "license": "GPL-3.0-or-later",
+  "source": "https://huggingface.co/TelegramMessenger/TinyASR",
+  "capabilities": [
+    "identify"
+  ],
+  "settings": {},
+  "shared_files": [],
+  "variants": [
+    {
+      "id": "default",
+      "quantization": "int4",
+      "languages": [],
+      "memory_mb": 60,
+      "files": [
+        {
+          "asset": "lid",
+          "name": "tinylid.bin",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/fd84d0d9d53869464859e521b7e783ddae89f056/models/tinylid.bin.gz",
+          "sha256": "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876",
+          "bytes": 3877996,
+          "encoding": "gzip"
+        },
+        {
+          "asset": "vad",
+          "name": "silero_vad.onnx",
+          "url": "https://huggingface.co/TelegramMessenger/TinyASR/resolve/fd84d0d9d53869464859e521b7e783ddae89f056/models/silero_vad.onnx.gz",
+          "sha256": "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+          "bytes": 1936861,
+          "encoding": "gzip"
+        }
+      ]
+    }
+  ],
+  "evidence": {}
+}

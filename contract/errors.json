@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "errors": [
+    {
+      "code": "audio_unreadable",
+      "message": "The file is not a recording this program can read.",
+      "action": "Check the file, or convert it to WAV: ffmpeg -i INPUT -ar 16000 -ac 1 out.wav",
+      "retryable": false
+    },
+    {
+      "code": "decoder_missing",
+      "message": "This format needs ffmpeg, which was not found.",
+      "action": "Install ffmpeg, or convert the file to WAV first.",
+      "retryable": false
+    },
+    {
+      "code": "path_not_allowed",
+      "message": "The file is outside the folders this agent may read.",
+      "action": "Add the folder with --allow-dir when starting the MCP server.",
+      "retryable": false
+    },
+    {
+      "code": "file_not_found",
+      "message": "The file does not exist.",
+      "action": "Check the path. It must be absolute or relative to the working folder.",
+      "retryable": false
+    },
+    {
+      "code": "language_unsupported",
+      "message": "No allowed model supports this language.",
+      "action": "See the languages: breans-speech models list",
+      "retryable": false
+    },
+    {
+      "code": "model_not_installed",
+      "message": "The model is not installed, and installation is off.",
+      "action": "Install it: breans-speech models install MODEL",
+      "retryable": false
+    },
+    {
+      "code": "model_unknown",
+      "message": "There is no model with this name.",
+      "action": "See the names: breans-speech models list",
+      "retryable": false
+    },
+    {
+      "code": "policy_denied",
+      "message": "This installation does not allow the requested model or setting.",
+      "action": "Use an allowed model, or ask the operator to change the policy.",
+      "retryable": false
+    },
+    {
+      "code": "setting_invalid",
+      "message": "The setting is unknown, or its value is out of range.",
+      "action": "See the settings: breans-speech settings explain",
+      "retryable": false
+    },
+    {
+      "code": "pack_corrupt",
+      "message": "A downloaded file does not match its expected digest.",
+      "action": "Remove it and install again: breans-speech models remove MODEL",
+      "retryable": true
+    },
+    {
+      "code": "download_failed",
+      "message": "The model could not be downloaded.",
+      "action": "Check the connection and free disk space, then try again.",
+      "retryable": true
+    },
+    {
+      "code": "disk_full",
+      "message": "There is not enough disk space for the model.",
+      "action": "Free some space, then try again.",
+      "retryable": true
+    },
+    {
+      "code": "queue_full",
+      "message": "Too many recordings are waiting.",
+      "action": "Try again in a minute.",
+      "retryable": true
+    },
+    {
+      "code": "memory_limit",
+      "message": "Recognition needed more memory than allowed.",
+      "action": "Try a smaller model, or raise memory_cap_mb.",
+      "retryable": true
+    },
+    {
+      "code": "engine_failed",
+      "message": "The speech engine stopped unexpectedly.",
+      "action": "Try again. If it repeats, run: breans-speech doctor",
+      "retryable": true
+    },
+    {
+      "code": "job_not_found",
+      "message": "The job does not exist or its result has expired.",
+      "action": "Start the transcription again.",
+      "retryable": false
+    },
+    {
+      "code": "cancelled",
+      "message": "The transcription was cancelled.",
+      "action": "Start it again if you still need it.",
+      "retryable": false
+    },
+    {
+      "code": "service_unavailable",
+      "message": "The local speech service is not running and could not be started.",
+      "action": "Run: breans-speech doctor",
+      "retryable": true
+    },
+    {
+      "code": "request_invalid",
+      "message": "The request is malformed.",
+      "action": "Compare it with docs/API.md.",
+      "retryable": false
+    }
+  ]
+}

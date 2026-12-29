@@ -1,0 +1,155 @@
+openapi: 3.1.0
+info:
+  title: breans-speech local API
+  version: 1.0.0
+  description: >
+    Served on a Unix socket with access for the current OS user. TCP on the loopback address is optional and needs a bearer token.
+paths:
+  /v1/status:
+    get:
+      summary: Readiness, version, installed models, effective limits and the queue
+      responses: { "200": { description: Status, content: { application/json: { schema: { $ref: "#/components/schemas/Status" } } } } }
+  /v1/audio/transcriptions:
+    post:
+      summary: Transcribe and wait. A subset of the OpenAI request
+      description: >
+        Supported fields: file, model, language, prompt, response_format (json, text, verbose_json). prompt is read as vocabulary, one phrase
+        per line or comma. Any other field is refused with request_invalid.
+      requestBody: { required: true, content: { multipart/form-data: { schema: { $ref: "#/components/schemas/OpenAIRequest" } } } }
+      responses:
+        "200": { description: "Text. The headers Breans-Truncated and Breans-Processed-Seconds are always present" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/jobs:
+    post:
+      summary: Queue a recording
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [audio]
+              properties:
+                audio: { type: string, format: binary }
+                options: { $ref: "#/components/schemas/Options" }
+      responses:
+        "202": { description: The job, content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/jobs/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    get:
+      summary: State and, when it succeeded, the transcript
+      parameters: [{ name: wait_ms, in: query, schema: { type: integer, minimum: 0, maximum: 30000, default: 0 } }]
+      responses:
+        "200": { description: The job, content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Leave the job. The work stops when nobody waits for it
+      responses: { "204": { description: Left }, default: { $ref: "#/components/responses/Error" } }
+  /v1/jobs/{id}/confirm:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      summary: The caller has the result. The service deletes it
+      responses: { "204": { description: Deleted }, default: { $ref: "#/components/responses/Error" } }
+  /v1/models:
+    get:
+      summary: The catalogue with what is installed and allowed
+      responses: { "200": { description: Models, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Model" } } } } } }
+  /v1/models/{id}/{variant}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: variant, in: path, required: true, schema: { type: string } }
+    put:
+      summary: Install
+      responses: { "202": { description: Started or already installed }, default: { $ref: "#/components/responses/Error" } }
+    delete:
+      summary: Remove from the disk
+      responses: { "204": { description: Removed }, default: { $ref: "#/components/responses/Error" } }
+  /v1/settings:
+    get:
+      summary: Effective settings, each with the layer it came from
+      responses: { "200": { description: Settings, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Setting" } } } } } }
+components:
+  responses:
+    Error: { description: Failure, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  schemas:
+    Options:
+      type: object
+      additionalProperties: false
+      properties:
+        use: { type: string, enum: [voice_message, dictation, recording], default: recording, description: Named limits and priority. Set by a trusted caller }
+        profile: { type: string, enum: [accurate, fast, small] }
+        languages: { type: array, items: { type: string }, maxItems: 100 }
+        model: { type: string }
+        variant: { type: string }
+        vocabulary: { type: array, items: { type: string, maxLength: 80 }, maxItems: 200 }
+        max_seconds: { type: number, exclusiveMinimum: 0, description: Can only lower the limit }
+        settings: { type: object, description: Settings of the chosen engine }
+    Job:
+      type: object
+      required: [id, state]
+      properties:
+        id: { type: string }
+        state: { type: string, enum: [queued, preparing, running, succeeded, failed, cancelled] }
+        position: { type: integer, description: Jobs before this one }
+        processed_seconds: { type: number }
+        plan: { $ref: "#/components/schemas/Plan" }
+        transcript: { $ref: "#/components/schemas/Transcript" }
+        error: { $ref: "#/components/schemas/Error" }
+        expires_at: { type: string, format: date-time }
+    Plan:
+      type: object
+      properties:
+        model: { type: string }
+        variant: { type: string }
+        device: { type: string }
+        reasons: { type: array, items: { type: string } }
+        better: { type: string, description: A better model that is not installed }
+    Transcript:
+      type: object
+      required: [text, language, speech, processed_seconds, truncated]
+      properties:
+        text: { type: string }
+        language: { type: string }
+        speech: { type: boolean }
+        segments: { type: array, items: { $ref: "#/components/schemas/Segment" } }
+        processed_seconds: { type: number }
+        duration_seconds: { type: number, description: Present only when it is known }
+        truncated: { type: boolean }
+        limit: { $ref: "#/components/schemas/Limit" }
+        models: { type: array, items: { type: string }, description: Every model that produced a part of the text }
+    Segment: { type: object, required: [start, end, text], properties: { start: { type: number }, end: { type: number }, text: { type: string } } }
+    Limit: { type: object, properties: { max_seconds: { type: number }, source: { type: string } } }
+    Model:
+      type: object
+      properties:
+        id: { type: string }
+        variant: { type: string }
+        languages: { type: array, items: { type: string } }
+        download_bytes: { type: integer }
+        memory_mb: { type: integer }
+        license: { type: string }
+        installed: { type: boolean }
+        allowed: { type: boolean }
+    Setting: { type: object, properties: { name: { type: string }, value: {}, source: { type: string }, help: { type: string } } }
+    Status:
+      type: object
+      properties:
+        version: { type: string }
+        ready: { type: boolean }
+        queue: { type: integer }
+        limits: { type: object, additionalProperties: { $ref: "#/components/schemas/Limit" } }
+        models: { type: array, items: { $ref: "#/components/schemas/Model" } }
+    Error:
+      type: object
+      required: [code, message, action, retryable]
+      properties: { code: { type: string }, message: { type: string }, action: { type: string }, retryable: { type: boolean } }
+    OpenAIRequest:
+      type: object
+      required: [file]
+      properties:
+        file: { type: string, format: binary }
+        model: { type: string }
+        language: { type: string }
+        prompt: { type: string }
+        response_format: { type: string, enum: [json, text, verbose_json], default: json }

@@ -127,26 +127,31 @@ func (s *Store) Install(ctx context.Context, key domain.Key) error {
 	if w.path == "" {
 		return domain.Fail(domain.ModelNotInstalled)
 	}
-	lock, err := s.lock(ctx)
+	// Removal must retain previously verified objects while we fetch the rest.
+	install, err := s.claim(ctx, s.marker(key))
 	if err != nil {
 		return failure(ctx, err)
 	}
-	defer lock.Close()
+	defer install.Close()
 	if w.override {
 		err = w.check(ctx)
 	} else {
 		err = s.ensure(ctx, w.pin, true)
 	}
-	if err != nil {
-		return failure(ctx, err)
-	}
 	for _, p := range pins {
-		if err := s.ensure(ctx, p, false); err != nil {
-			return failure(ctx, err)
+		if err != nil {
+			break
 		}
+		err = s.ensure(ctx, p, false)
 	}
-	if ctx.Err() != nil {
-		return domain.Fail(domain.Cancelled)
+	lock, lockErr := s.lock(ctx)
+	if lockErr != nil {
+		return failure(ctx, lockErr)
+	}
+	defer lock.Close()
+	defer discard(install.Name())
+	if err != nil || ctx.Err() != nil {
+		return failure(ctx, err)
 	}
 	f, err := writable(s.marker(key), 0)
 	if err != nil {
@@ -254,8 +259,8 @@ func (s *Store) Check(ctx context.Context) error {
 	if err != nil {
 		return failure(ctx, err)
 	}
-	defer lock.Close()
 	free, err := s.available()
+	lock.Close()
 	if err != nil || free <= 0 {
 		return domain.Fail(domain.DiskFull)
 	}
@@ -286,7 +291,7 @@ func (s *Store) Check(ctx context.Context) error {
 			for _, pin := range pins {
 				path := s.path(pin)
 				if pin.Encoding == "gzip" {
-					if verify(ctx, path+".gz", pin) != nil || s.unpack(ctx, path) != nil {
+					if verify(ctx, path+".gz", pin) != nil || s.unpack(ctx, path, nil) != nil {
 						return domain.Fail(domain.PackCorrupt)
 					}
 				} else if verify(ctx, path, pin) != nil {

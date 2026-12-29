@@ -39,7 +39,7 @@ func redirect(req *http.Request, via []*http.Request) error {
 	return domain.Fail(domain.DownloadFailed)
 }
 
-func (s *Store) download(ctx context.Context, pin domain.File, path string) error {
+func (s *Store) download(ctx context.Context, pin domain.File, path string, claim *os.File) error {
 	if !s.policy.Downloads {
 		return domain.Fail(domain.PolicyDenied)
 	}
@@ -53,7 +53,7 @@ func (s *Store) download(ctx context.Context, pin domain.File, path string) erro
 	if err != nil {
 		return err
 	}
-	err = s.resume(ctx, f, req, pin.Bytes)
+	err = s.resume(ctx, f, req, pin.Bytes, claim)
 	closeErr := f.Close()
 	if err != nil {
 		if domain.CodeOf(err) == domain.PackCorrupt {
@@ -71,7 +71,7 @@ func (s *Store) download(ctx context.Context, pin domain.File, path string) erro
 	return err
 }
 
-func (s *Store) resume(ctx context.Context, f *os.File, req *http.Request, size int64) error {
+func (s *Store) resume(ctx context.Context, f *os.File, req *http.Request, size int64, claim *os.File) error {
 	info, err := f.Stat()
 	if err != nil {
 		return err
@@ -83,12 +83,8 @@ func (s *Store) resume(ctx context.Context, f *os.File, req *http.Request, size 
 	if start == size {
 		return nil
 	}
-	free, err := s.available()
-	if err != nil {
+	if err := s.reserve(ctx, claim, f.Name(), size, start); err != nil {
 		return err
-	}
-	if free < size-start {
-		return domain.Fail(domain.DiskFull)
 	}
 	if start != 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
@@ -105,11 +101,20 @@ func (s *Store) resume(ctx context.Context, f *os.File, req *http.Request, size 
 			return domain.Fail(domain.DownloadFailed)
 		}
 	case http.StatusOK:
-		// A server may ignore Range. Drop the old prefix before writing.
-		if err := f.Truncate(0); err != nil {
-			return err
+		// Keep the quota scan and statfs on the same side of a shrink
+		// when the server ignores Range.
+		if start != 0 {
+			lock, err := s.lock(ctx)
+			if err != nil {
+				return err
+			}
+			err = f.Truncate(0)
+			lock.Close()
+			if err != nil {
+				return err
+			}
+			start = 0
 		}
-		start = 0
 	default:
 		return domain.Fail(domain.DownloadFailed)
 	}

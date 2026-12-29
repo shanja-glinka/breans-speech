@@ -3,6 +3,7 @@ package packstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -55,8 +56,8 @@ func (s *Store) private() error {
 	return nil
 }
 
-// One persistent lock inode serialises quota accounting, downloads and
-// reference checks across processes. Readers see the completion marker last.
+// The persistent store lock protects names, quota decisions and launches.
+// Never wait for a transfer while holding it.
 func (s *Store) lock(ctx context.Context) (*os.File, error) {
 	if err := os.MkdirAll(s.dir, 0700); err != nil {
 		return nil, err
@@ -71,7 +72,7 @@ func (s *Store) lock(ctx context.Context) (*os.File, error) {
 	for ctx.Err() == nil {
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
-			if err := s.reapLaunches(); err != nil {
+			if err := s.reap(); err != nil {
 				f.Close()
 				return nil, err
 			}
@@ -92,50 +93,153 @@ func (s *Store) lock(ctx context.Context) (*os.File, error) {
 	return nil, err
 }
 
-// Every launcher holds the same lock through its callback and unlink, so
-// any remaining copies belong to processes that exited during startup.
-func (s *Store) reapLaunches() error {
+func tryLock(path string, flags int) (*os.File, error) {
+	f, err := writable(path, flags)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// A claim protects a pack's references or one object's temporary files.
+// Only the store lock holder creates or unlinks claims. Waiters always
+// retry by name, so none can acquire a lock on an unlinked inode.
+func (s *Store) claim(ctx context.Context, path string) (*os.File, error) {
+	for {
+		lock, err := s.lock(ctx)
+		if err != nil {
+			return nil, err
+		}
+		f, err := tryLock(path+".lock", os.O_EXCL)
+		lock.Close()
+		if !errors.Is(err, os.ErrExist) {
+			return f, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(domain.PackLockPoll):
+		}
+	}
+}
+
+// Launch copies cannot be live while we hold the store lock. Claims can,
+// so probe them without waiting. A crash releases the flock and leaves
+// the partial download available for the next installer.
+func (s *Store) reap() error {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), launchPrefix) && !entry.IsDir() {
-			if err := discard(filepath.Join(s.dir, entry.Name())); err != nil {
+		path := filepath.Join(s.dir, entry.Name())
+		if strings.HasSuffix(entry.Name(), ".lock") {
+			f, err := tryLock(path, 0)
+			if errors.Is(err, unix.EWOULDBLOCK) {
+				continue
+			}
+			if err != nil {
 				return err
 			}
+			f.Close()
+			// Only network downloads can resume after the owner exits.
+			if err := discard(strings.TrimSuffix(path, ".lock") + ".unpack"); err != nil {
+				return err
+			}
+		} else if !strings.HasPrefix(entry.Name(), launchPrefix) || entry.IsDir() {
+			continue
+		}
+		if err := discard(path); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
+// Reserve the final length before writing. A server ignoring Range may
+// truncate the partial file, but the reservation still covers the full body.
+func (s *Store) reserve(ctx context.Context, claim *os.File, tmp string, size, written int64) error {
+	lock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	free, err := s.available()
+	if err != nil {
+		return err
+	}
+	if free < size-written {
+		return domain.Fail(domain.DiskFull)
+	}
+	_, err = claim.WriteAt(fmt.Appendf(nil, "%s %d", filepath.Base(tmp), size), 0)
+	return err
+}
+
+func (s *Store) publish(ctx context.Context, claim *os.File, tmp, path string) error {
+	lock, err := s.lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return claim.Truncate(0)
+}
+
+// Account for each growing file once, including its unwritten suffix.
 func (s *Store) available() (int64, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, err
+	}
+	pending := make(map[string]int64)
+	var used int64
+	for _, e := range entries {
+		info, err := e.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			continue
+		}
+		if strings.HasSuffix(e.Name(), ".lock") {
+			f, err := writable(filepath.Join(s.dir, e.Name()), 0)
+			if err != nil {
+				return 0, err
+			}
+			var tmp string
+			var size int64
+			_, err = fmt.Fscan(f, &tmp, &size)
+			f.Close()
+			if err != nil {
+				return 0, err
+			}
+			pending[tmp] += size
+			continue
+		}
+		pending[e.Name()] -= info.Size()
+		used += info.Size()
+	}
 	var fs unix.Statfs_t
 	if err := unix.Statfs(s.dir, &fs); err != nil {
 		return 0, err
 	}
 	free := int64(fs.Bavail) * int64(fs.Bsize)
-	left := s.policy.DiskBytes
-	if left == 0 {
-		return max(free, 0), nil
+	if s.policy.DiskBytes != 0 {
+		free = min(free, s.policy.DiskBytes-used)
 	}
-	entries, err := os.ReadDir(s.dir)
-	if err != nil {
-		return 0, err
+	for _, remaining := range pending {
+		free -= max(0, remaining)
 	}
-	for _, e := range entries {
-		info, err := e.Info()
-		if err != nil {
-			return 0, err
-		}
-		if info.Mode().IsRegular() {
-			left -= info.Size()
-			if left <= 0 {
-				return 0, nil
-			}
-		}
-	}
-	return max(0, min(left, free)), nil
+	return max(0, free), nil
 }
 
 type cancellable struct {

@@ -70,11 +70,13 @@ func TestInterruptedDownload(t *testing.T) {
 				w.WriteHeader(http.StatusPartialContent)
 				fmt.Fprint(w, " bytes")
 			})
+			s.policy.DiskBytes = int64(len(body))
 			ctx := t.Context()
 			requireCode(t, s.Install(ctx, testKey), domain.DownloadFailed)
 			_, err := inspect(ctx, s, testKey)
 			requireCode(t, err, domain.ModelNotInstalled)
 			requireCode(t, s.Install(ctx, testKey), "")
+			s.policy.DiskBytes += s.workers["test-worker"].pin.Bytes
 			a, err := inspect(ctx, s, testKey)
 			requireCode(t, err, "")
 			data, err := os.ReadFile(a.Files["model"])
@@ -86,15 +88,22 @@ func TestInterruptedDownload(t *testing.T) {
 }
 
 func TestConcurrentInstall(t *testing.T) {
-	var hits atomic.Int32
+	var hits, shared atomic.Int32
 	start, release := make(chan struct{}), make(chan struct{})
-	s := fixture(t, "model", "", func(w http.ResponseWriter, _ *http.Request) {
+	s := fixture(t, "model", "", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/shared" {
+			shared.Add(1)
+			fmt.Fprint(w, "shared")
+			return
+		}
 		if hits.Add(1) == 1 {
 			close(start)
 		}
 		<-release
 		fmt.Fprint(w, "model")
 	})
+	m := &s.cat.Models[0]
+	m.SharedFiles = []domain.File{testPin(m.Variants[0].Files[0].URL+"/shared", "shared", "shared")}
 	other := New(filepath.Dir(s.dir), s.cat, s.policy)
 	other.client.Transport = s.client.Transport
 	results := make(chan error, 2)
@@ -113,8 +122,8 @@ func TestConcurrentInstall(t *testing.T) {
 	for range 2 {
 		requireCode(t, <-results, "")
 	}
-	if hits.Load() != 1 {
-		t.Fatalf("downloaded %d times", hits.Load())
+	if hits.Load() != 1 || shared.Load() != 1 {
+		t.Fatalf("download counts: model=%d shared=%d", hits.Load(), shared.Load())
 	}
 }
 

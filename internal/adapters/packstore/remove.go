@@ -43,12 +43,16 @@ func (s *Store) Remove(ctx context.Context, key domain.Key) error {
 	return nil
 }
 
-// References include variants hidden by the current operator's policy.
+// Include installs between objects as well as variants hidden by policy.
 func (s *Store) references() (map[string]bool, error) {
 	keep := make(map[string]bool)
 	for _, m := range s.cat.Models {
 		for _, v := range m.Variants {
-			_, err := os.Lstat(s.marker(domain.Key{Model: m.ID, Variant: v.ID}))
+			marker := s.marker(domain.Key{Model: m.ID, Variant: v.ID})
+			_, err := os.Lstat(marker)
+			if errors.Is(err, os.ErrNotExist) {
+				_, err = os.Lstat(marker + ".lock")
+			}
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}

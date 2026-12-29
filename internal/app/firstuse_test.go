@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -21,6 +22,8 @@ type firstUse struct {
 	detectorFails bool
 	detected      int
 	started       chan struct{}
+	release       chan struct{}
+	ready         chan struct{}
 }
 
 func (f *firstUse) Decode(context.Context, *os.File, domain.DurationLimit) (domain.Recording, error) {
@@ -29,19 +32,31 @@ func (f *firstUse) Decode(context.Context, *os.File, domain.DurationLimit) (doma
 	return domain.Recording{PCM: fakePCM{bytes.NewReader(pcm)}, Samples: len(pcm) / 2, Signal: true, FirstSignal: domain.SampleRate}, nil
 }
 
+func (f *firstUse) Installed(context.Context) (map[domain.Key]bool, error) {
+	return maps.Clone(f.installed), nil
+}
+
 func (f *firstUse) Install(ctx context.Context, key domain.Key) error {
 	if key.Model == "language-detector" && f.detectorFails {
 		return domain.Fail(domain.DownloadFailed)
 	}
 	if key.Variant == "q8" {
 		close(f.started)
-		<-ctx.Done()
-		return ctx.Err()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-f.release:
+			defer close(f.ready)
+		}
 	}
+	f.installed[key] = true
 	return nil
 }
 
 func (f *firstUse) Run(_ context.Context, r domain.Run, fn func(int, domain.Recognize) error) error {
+	if !f.installed[r.Key] {
+		return domain.Fail(domain.ModelNotInstalled)
+	}
 	return fn(60, func(p domain.Piece) (domain.Recognition, error) {
 		data, err := io.ReadAll(p.PCM)
 		if err != nil || len(data) != p.Samples*2 {
@@ -73,6 +88,7 @@ func TestFirstUse(t *testing.T) {
 				t.Fatal(err)
 			}
 			f := &firstUse{started: make(chan struct{}), detectorFails: mode == "offline"}
+			f.installed = make(map[domain.Key]bool)
 			policy := domain.Policy{Downloads: true}
 			var opts domain.Options
 			if mode == "denied" {
@@ -80,6 +96,7 @@ func TestFirstUse(t *testing.T) {
 			}
 			if mode == "fixed" {
 				opts.Languages = []string{"ru"}
+				f.release, f.ready = make(chan struct{}), make(chan struct{})
 			}
 			s, err := app.New(app.Config{Catalogue: cat, Policy: policy, Machine: domain.Machine{Memory: domain.Limit{Max: 1024}}, QueueLimit: domain.Limit{Max: 1}, Results: storage, Packs: f, Decoder: f, Worker: f})
 			if err != nil {
@@ -108,6 +125,19 @@ func TestFirstUse(t *testing.T) {
 			for _, model := range status.Models {
 				if model.ID == "language-detector" {
 					t.Fatal("detector listed")
+				}
+			}
+			if mode == "fixed" {
+				// The next recording needs the detector for the first time.
+				next := wait(t, s, submit(t, s, "auto", domain.Options{}))
+				if next.Error != nil || next.Plan == nil || next.Plan.Key != j.Plan.Key || f.detected != 1 {
+					t.Fatal("automatic detection during upgrade", next.Error)
+				}
+				close(f.release)
+				<-f.ready
+				best := wait(t, s, submit(t, s, "upgraded", opts))
+				if best.Error != nil || best.Plan == nil || best.Plan.Model+"/"+best.Plan.Variant != j.Plan.Better {
+					t.Fatal("newly installed model was not selected", best.Error)
 				}
 			}
 		})

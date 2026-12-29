@@ -48,6 +48,11 @@ func verify(ctx context.Context, path string, pin domain.File) error {
 
 func (s *Store) ensure(ctx context.Context, pin domain.File, executable bool) error {
 	path := s.path(pin)
+	claim, err := s.claim(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer claim.Close()
 	wire := path
 	if pin.Encoding == "gzip" {
 		wire += ".gz"
@@ -56,7 +61,7 @@ func (s *Store) ensure(ctx context.Context, pin domain.File, executable bool) er
 		if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if err := s.download(ctx, pin, wire+".part"); err != nil {
+		if err := s.download(ctx, pin, wire+".part", claim); err != nil {
 			return err
 		}
 		if executable {
@@ -64,12 +69,12 @@ func (s *Store) ensure(ctx context.Context, pin domain.File, executable bool) er
 				return err
 			}
 		}
-		if err := os.Rename(wire+".part", wire); err != nil {
+		if err := s.publish(ctx, claim, wire+".part", wire); err != nil {
 			return err
 		}
 	}
 	if pin.Encoding == "gzip" {
-		return s.unpack(ctx, path)
+		return s.unpack(ctx, path, claim)
 	}
 	if executable {
 		return checkExecutable(path)
@@ -79,7 +84,7 @@ func (s *Store) ensure(ctx context.Context, pin domain.File, executable bool) er
 
 // Retain the pinned archive so a later variant sharing this object can
 // authenticate the installed bytes without trusting a local checksum file.
-func (s *Store) unpack(ctx context.Context, path string) error {
+func (s *Store) unpack(ctx context.Context, path string, claim *os.File) error {
 	f, err := os.Open(path + ".gz")
 	if err != nil {
 		return err
@@ -98,15 +103,23 @@ func (s *Store) unpack(ctx context.Context, path string) error {
 		}
 		return nil
 	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if !errors.Is(err, os.ErrNotExist) || claim == nil {
 		return err
+	}
+	// The catalogue pins only the archive. Count a bounded expansion before
+	// reserving space so other packs can still use the remaining quota.
+	size, err := copyBounded(ctx, io.Discard, gz, domain.PackExpansionBytes)
+	if err != nil || size == 0 {
+		return domain.Fail(domain.PackCorrupt)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err := gz.Reset(f); err != nil {
+		return domain.Fail(domain.PackCorrupt)
 	}
 	tmp := path + ".unpack"
 	if err := discard(tmp); err != nil {
-		return err
-	}
-	free, err := s.available()
-	if err != nil {
 		return err
 	}
 	out, err := writable(tmp, os.O_EXCL)
@@ -114,7 +127,9 @@ func (s *Store) unpack(ctx context.Context, path string) error {
 		return err
 	}
 	defer discard(tmp)
-	err = extract(ctx, out, gz, free)
+	if err = s.reserve(ctx, claim, tmp, size, 0); err == nil {
+		err = extract(ctx, out, gz, size)
+	}
 	closeErr := out.Close()
 	if err != nil {
 		return err
@@ -122,23 +137,19 @@ func (s *Store) unpack(ctx context.Context, path string) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(tmp, path)
+	return s.publish(ctx, claim, tmp, path)
 }
 
-func extract(ctx context.Context, out *os.File, gz io.Reader, free int64) error {
-	bound := min(domain.PackExpansionBytes, free)
-	n, err := copyBounded(ctx, out, gz, bound)
+func extract(ctx context.Context, out *os.File, gz io.Reader, size int64) error {
+	n, err := copyBounded(ctx, out, gz, size)
 	if err != nil {
-		if domain.CodeOf(err) == domain.PackCorrupt && free < domain.PackExpansionBytes {
-			return domain.Fail(domain.DiskFull)
-		}
 		var writeErr *os.PathError
 		if errors.As(err, &writeErr) {
 			return err
 		}
 		return domain.Fail(domain.PackCorrupt)
 	}
-	if n == 0 {
+	if n != size {
 		return domain.Fail(domain.PackCorrupt)
 	}
 	return out.Sync()

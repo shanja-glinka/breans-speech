@@ -179,6 +179,12 @@ Engines have entries of the same kind. An engine pack names its target platform,
 
 **Pinning rules.** A URL must name an immutable revision, never a branch or a replaceable release asset. The digest and size are mandatory. A scheduled check downloads the headers of every file and reports a change. The reason is a real incident: an upstream archive was replaced on 25 December 2026, and installations that pinned the old digest stopped working.
 
+### Concurrent pack operations
+
+Each install holds a file lock for its variant until it publishes the ready marker. Removal counts an active install as a reference to all its objects, including those already verified. If removal runs first, the install can publish afterwards. Each object has its own lock, keyed by digest, for download, verification and extraction. An installer releases that lock before moving to the next object, so another variant can use shared files immediately.
+
+The store lock protects lock file creation and cleanup, quota decisions, publication, removal and worker staging through the launch callback. Installers release it before waiting for an object or doing network and verification work. Each object lock records the temporary file and its expected length. Quota checks count the bytes on disk plus the reserved bytes still to come. After a crash the next store operation reclaims unlocked reservations and abandoned launch copies, keeping partial downloads for resumption.
+
 ### Choice of a model
 
 `Plan(request, catalogue, installed, machine, policy)` is a pure function:
@@ -189,6 +195,8 @@ Engines have entries of the same kind. An engine pack names its target platform,
 4. Rank by the profile: measured accuracy for the language, or measured speed.
 5. If the best model is not installed, use the best installed one and offer the better one.
 6. If nothing suitable is installed, start with the smallest download, so the first result comes quickly. Then install the best model in the background.
+
+Each request reads the published packs again. During a background download it can install the language detector and launch an installed model. Once the better model is ready, the next request can select it.
 
 Vocabulary is a hint. A model that cannot use it stays eligible, and the plan says that the hint was ignored.
 

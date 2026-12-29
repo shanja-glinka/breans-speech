@@ -13,6 +13,7 @@ import (
 // Supervisor keeps at most one engine loaded across serial recognition jobs.
 type Supervisor struct {
 	resolver ports.Resolver
+	budgets  domain.WorkerBudgets
 	idle     time.Duration
 	mu       sync.Mutex
 	current  *child
@@ -22,7 +23,7 @@ type Supervisor struct {
 
 // New uses the trusted idle period and resolves assets before every launch.
 func New(resolver ports.Resolver, idle time.Duration) *Supervisor {
-	return &Supervisor{resolver: resolver, idle: idle}
+	return &Supervisor{resolver: resolver, idle: idle, budgets: domain.DefaultWorkerBudgets()}
 }
 
 // Close releases any loaded process after the current job returns.
@@ -39,7 +40,7 @@ func (s *Supervisor) unload() {
 		s.timer = nil
 	}
 	if s.current != nil {
-		s.current.stop(domain.Cancelled)
+		_ = s.current.stop(domain.Cancelled)
 		s.current = nil
 	}
 }
@@ -78,7 +79,7 @@ func (s *Supervisor) acquire(ctx context.Context, run domain.Run) (*child, error
 			return domain.Fail(domain.Cancelled)
 		}
 		var launchErr error
-		s.current, launchErr = launch(run, assets)
+		s.current, launchErr = launch(run, assets, s.budgets)
 		if launchErr != nil {
 			return launchErr
 		}
@@ -106,7 +107,7 @@ func (s *Supervisor) Run(ctx context.Context, run domain.Run, use func(int, doma
 	if err != nil {
 		return err
 	}
-	cancel := context.AfterFunc(ctx, func() { p.stop(domain.Cancelled) })
+	cancel := context.AfterFunc(ctx, func() { _ = p.stop(domain.Cancelled) })
 	err = p.serve(run, use)
 	if !cancel() || ctx.Err() != nil {
 		s.unload()
@@ -124,8 +125,8 @@ func (s *Supervisor) Run(ctx context.Context, run domain.Run, use func(int, doma
 }
 
 func (p *child) handshake(ctx context.Context, engine string) error {
-	cancel := context.AfterFunc(ctx, func() { p.stop(domain.Cancelled) })
-	msg, err := p.read("", domain.WorkerLoadTimeout)
+	cancel := context.AfterFunc(ctx, func() { _ = p.stop(domain.Cancelled) })
+	msg, err := p.read("", p.budgets.Load)
 	if !cancel() || ctx.Err() != nil {
 		return domain.Fail(domain.Cancelled)
 	}

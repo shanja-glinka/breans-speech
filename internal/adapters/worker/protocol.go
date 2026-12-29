@@ -60,9 +60,7 @@ func (m message) workerError() domain.Code {
 		return domain.EngineFailed
 	}
 	switch m.Code {
-	case "model_invalid":
-		return domain.PackCorrupt
-	case "request_invalid", "language_unsupported", "memory_limit":
+	case "model_invalid", "request_invalid", "language_unsupported", "memory_limit":
 		return domain.Code(m.Code)
 	default:
 		return domain.EngineFailed
@@ -70,7 +68,7 @@ func (m message) workerError() domain.Code {
 }
 
 func (p *child) read(id string, timeout time.Duration) (message, error) {
-	timer := time.AfterFunc(timeout, func() { p.stop(domain.EngineFailed) })
+	timer := time.AfterFunc(timeout, func() { _ = p.stop(domain.EngineFailed) })
 	line, err := p.output.ReadSlice('\n')
 	if !timer.Stop() || err != nil {
 		return message{}, p.stop(domain.EngineFailed)
@@ -148,7 +146,7 @@ func (p *child) recognize(piece domain.Piece, run domain.Run) (domain.Recognitio
 	}
 	// The absolute deadline also covers PCM transfer and cannot be extended
 	// by a worker sending progress without completing the request.
-	deadline := time.AfterFunc(domain.WorkerWindowTimeout(piece.Samples), func() { p.stop(domain.EngineFailed) })
+	deadline := time.AfterFunc(p.budgets.Window(piece.Samples), func() { _ = p.stop(domain.EngineFailed) })
 	defer deadline.Stop()
 	// A broken worker can send an error before draining stdin. Read concurrently
 	// and always join the writer before returning ownership of the PCM.
@@ -157,10 +155,10 @@ func (p *child) recognize(piece domain.Piece, run domain.Run) (domain.Recognitio
 	result, err := p.receive(id, piece)
 	if err != nil {
 		cause := p.stop(domain.CodeOf(err))
-		<-written
+		<-written //nolint:errcheck // The first stop already owns the failure.
 		return domain.Recognition{}, cause
 	}
-	timer := time.AfterFunc(domain.WorkerResponseTimeout, func() { p.stop(domain.EngineFailed) })
+	timer := time.AfterFunc(p.budgets.Response, func() { _ = p.stop(domain.EngineFailed) })
 	err = <-written
 	if !timer.Stop() || !deadline.Stop() || err != nil {
 		return domain.Recognition{}, p.stop(domain.EngineFailed)
@@ -174,7 +172,7 @@ func (p *child) receive(id string, piece domain.Piece) (domain.Recognition, erro
 	var end, progress float64
 	remaining := domain.WorkerResponseBytes
 	for remaining > 0 {
-		m, err := p.read(id, domain.WorkerResponseTimeout)
+		m, err := p.read(id, p.budgets.Response)
 		if err != nil {
 			return domain.Recognition{}, err
 		}

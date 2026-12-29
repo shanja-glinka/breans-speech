@@ -34,12 +34,18 @@ func (u *upgrades) close() {
 	u.wg.Wait()
 }
 
+// StopUpgrades cancels optional transfers during drain. Accepted jobs still own
+// their installation contexts and may need the pack lock to finish.
+func (s *Service) StopUpgrades() {
+	s.upgrades.cancel()
+}
+
 // Start after recognition so the pack-store lock cannot delay the first launch.
 func (s *Service) upgrade(name string) {
 	u := &s.upgrades
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.active != "" || s.config.Now().Before(u.retry[name]) {
+	if u.ctx.Err() != nil || u.active != "" || s.config.Now().Before(u.retry[name]) {
 		return
 	}
 	u.active = name

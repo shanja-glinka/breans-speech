@@ -40,6 +40,12 @@ const (
 	ServiceUnavailable Code = "service_unavailable"
 	// RequestInvalid identifies the request_invalid error.
 	RequestInvalid Code = "request_invalid"
+	// HomeUnsafe identifies the home_unsafe error.
+	HomeUnsafe Code = "home_unsafe"
+	// VersionConflict identifies the version_conflict error.
+	VersionConflict Code = "version_conflict"
+	// ModelInvalid identifies the model_invalid error.
+	ModelInvalid Code = "model_invalid"
 )
 
 var errorsByCode = map[Code]Error{
@@ -62,4 +68,7 @@ var errorsByCode = map[Code]Error{
 	Cancelled:           {Cancelled, "The transcription was cancelled.", "Start it again if you still need it.", false},
 	ServiceUnavailable:  {ServiceUnavailable, "The local speech service is not running and could not be started.", "Run: breans-speech doctor", true},
 	RequestInvalid:      {RequestInvalid, "The request is malformed.", "Compare it with docs/API.md.", false},
+	HomeUnsafe:          {HomeUnsafe, "The folder of the speech service belongs to another user or is open to others.", "Make it private: chmod 700 FOLDER", false},
+	VersionConflict:     {VersionConflict, "A newer, incompatible speech service is running.", "Update this program, or stop the service: breans-speech stop", false},
+	ModelInvalid:        {ModelInvalid, "The model file is damaged or belongs to another version.", "Install it again: breans-speech models remove MODEL, then models install MODEL", false},
 }

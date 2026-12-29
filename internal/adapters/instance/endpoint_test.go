@@ -28,7 +28,7 @@ func TestLongSocket(t *testing.T) {
 	if err := os.Chmod(home, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := socket(home, short); domain.CodeOf(err) != domain.PolicyDenied {
+	if _, err := socket(home, short); domain.CodeOf(err) != domain.HomeUnsafe {
 		t.Fatal("public home accepted")
 	}
 }

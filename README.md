@@ -2,16 +2,61 @@
 
 Speech to text on your own machine, for people, agents and programs. Audio never leaves the computer.
 
-> **Status: under construction.** There is no release yet. The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+> **Status: before the first release.** The program works from source on macOS. Packages and Linux checks are in progress.
 
-What it will give you:
+## Start
 
-- **A command:** `breans-speech transcribe note.ogg`
-- **Tools for agents** through MCP, with working defaults and errors that name the next step
-- **A local API** that accepts the common OpenAI transcription request
+```sh
+breans-speech transcribe note.wav
+```
 
-It chooses a model for the language and the machine, keeps memory under a cap, and always says when a result is incomplete.
+The first run downloads a small model, so you get text in seconds. A larger and more accurate one follows in the background.
+
+Formats other than WAV need [ffmpeg](https://ffmpeg.org) on the computer.
+
+## Give it to an agent
+
+```sh
+claude mcp add speech -- breans-speech mcp --allow-dir ~/Recordings
+```
+
+The agent gets three tools: transcribe a recording, read a long result page by page, and check what is installed. See the [guide for agents](docs/AGENTS-GUIDE.md).
+
+## Use it from a program
+
+The service listens on a Unix socket and accepts the common OpenAI request:
+
+```sh
+curl --unix-socket "$HOME/Library/Application Support/breans-speech/service.sock" \
+  http://localhost/v1/audio/transcriptions -F file=@note.wav
+```
+
+On Linux the socket is in `~/.local/share/breans-speech`. Go programs can import `github.com/shanja-glinka/breans-speech/client`. See the [API](docs/API.md).
+
+## What to expect
+
+| | Russian, read | English, read | Russian in noise | Podcast | Download |
+|---|---|---|---|---|---|
+| GigaAM v4 | 2.7 | 5.2 | 3.9 | 5.9 | 256 MB |
+| TinyASR | 5.2 | 7.4 | 8.8 | 8.3 | 39 MB |
+
+Wrong words per hundred, lower is better. TinyASR also knows 73 more languages. How we measure: [eval](eval/README.md).
+
+- **It chooses for you.** The language is detected, and the best model for it and for the machine is used. `--json` shows why.
+- **It stays small.** Recognition runs in a separate process with a memory limit and unloads when idle.
+- **It does not hide gaps.** When only a part was processed, the result says how much.
+
+## More
+
+[Settings](docs/SETTINGS.md) · [Models](docs/MODELS.md) · [Errors](docs/ERRORS.md) · [Running it on a server](docs/OPERATIONS.md) · [Architecture](docs/ARCHITECTURE.md) · [Adding a model or an engine](docs/EXTENDING.md)
+
+## Build from source
+
+```sh
+go build -o bin/breans-speech ./cmd/breans-speech
+engines/pack.sh native        # the engines; needs Rust and CMake
+```
 
 ## Licences
 
-The core is MIT, see [LICENSE](LICENSE). Everything under [engines/tinyasr](engines/tinyasr) is GPL-3.0-or-later, because it contains [tinyasr](https://github.com/dkaraush/tinyasr). It is built as a separate program.
+The program is MIT, see [LICENSE](LICENSE). Everything under [engines/tinyasr](engines/tinyasr) and the TinyASR models are GPL-3.0-or-later, because they come from [tinyasr](https://github.com/dkaraush/tinyasr). They run as a separate program. GigaAM and transcribe.cpp are MIT.

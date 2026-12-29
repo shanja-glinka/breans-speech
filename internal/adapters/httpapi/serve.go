@@ -127,7 +127,7 @@ func (l *lifetime) server(ctx context.Context, h http.Handler) *http.Server {
 		ErrorLog:    log.New(io.Discard, "", 0)}
 }
 
-func (l *lifetime) wait(ctx context.Context, a *api, idle time.Duration, stopped <-chan error) error {
+func (l *lifetime) wait(ctx context.Context, a *api, idle time.Duration, stopped <-chan struct{}) error {
 	l.last.Store(time.Now().UnixNano())
 	ticker := time.NewTicker(domain.ServicePoll)
 	defer ticker.Stop()
@@ -142,7 +142,11 @@ func (l *lifetime) wait(ctx context.Context, a *api, idle time.Duration, stopped
 			if !draining && (idle == 0 || l.connections.Load() > 0) {
 				continue
 			}
-			if a.active.Load() != 0 || a.instance.Service.Busy() || a.instance.Pending() {
+			if a.active.Load() != 0 || a.instance.Service.Busy() {
+				l.last.Store(now.UnixNano())
+				continue
+			}
+			if pending, err := a.instance.Pending(); err != nil || pending != 0 {
 				l.last.Store(now.UnixNano())
 				continue
 			}
@@ -173,6 +177,10 @@ func Serve(ctx context.Context, config ports.ServeConfig, open func() (ports.Ins
 		return err
 	}
 	defer in.Close()
+	// Publish only the fingerprint of the files actually parsed, before accepting clients.
+	if _, err := lock.WriteAt(in.ConfigDigest[:], 0); err != nil {
+		return domain.Fail(domain.ServiceUnavailable)
+	}
 	local, err := listen(path)
 	if err != nil {
 		return err
@@ -191,9 +199,13 @@ func Serve(ctx context.Context, config ports.ServeConfig, open func() (ports.Ins
 		defer remote.Close()
 		servers[life.server(child, h)] = remote
 	}
-	stopped := make(chan error, len(servers))
+	stopped := make(chan struct{}, len(servers))
 	for srv, l := range servers {
-		go func() { stopped <- srv.Serve(l) }()
+		go func() {
+			// Any listener exit before shutdown makes the instance unavailable.
+			_ = srv.Serve(l)
+			stopped <- struct{}{}
+		}()
 	}
 	err = life.wait(ctx, a, config.IdleExit, stopped)
 	cancel()

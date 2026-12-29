@@ -126,7 +126,7 @@ func respond(mode string, r request) {
 	case "progress":
 		for {
 			fmt.Printf(`{"type":"progress","id":%q,"processed_seconds":0}`+"\n", r.ID)
-			time.Sleep(time.Second)
+			time.Sleep(10 * time.Millisecond)
 		}
 	case "slow":
 		time.Sleep(time.Minute)

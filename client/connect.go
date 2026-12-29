@@ -6,13 +6,11 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/shanja-glinka/breans-speech/internal/adapters/instance"
+	"github.com/shanja-glinka/breans-speech/internal/adapters/settings"
 	"github.com/shanja-glinka/breans-speech/internal/domain"
 )
 
@@ -22,7 +20,7 @@ func Connect(ctx context.Context, o Options) (*Client, error) {
 	if o.Version == "" {
 		o.Version = Version
 	}
-	if o.IdleExit != nil && *o.IdleExit < 0 {
+	if parseVersion(o.Version) == nil || o.IdleExit != nil && *o.IdleExit < 0 {
 		return nil, fail(domain.SettingInvalid)
 	}
 	home, err := instance.Home(o.Home)
@@ -62,69 +60,74 @@ func localClient(path string) *Client {
 	return &Client{http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
-func (c *Client) connect(ctx context.Context, home string, o Options) error {
+// Serialize discovery and startup, but never hold this lock while stop waits
+// for another client to fetch and confirm an outstanding result.
+func starter(ctx context.Context, home string) (*os.File, error) {
 	ticker := time.NewTicker(domain.ServicePoll)
 	defer ticker.Stop()
-	var lock *os.File
-	var exited <-chan error
-	defer func() {
-		if lock != nil {
-			lock.Close()
-		}
-	}()
 	for ctx.Err() == nil {
-		if lock == nil {
-			var err error
-			lock, err = instance.Lock(home, "start.lock")
-			if err != nil && !errors.Is(err, syscall.EWOULDBLOCK) {
-				return fail(domain.ServiceUnavailable)
-			}
+		lock, err := instance.Lock(home, "start.lock")
+		if err == nil {
+			return lock, nil
 		}
-		if lock != nil {
-			s, h, err := c.status(ctx, nil)
-			if err == nil {
-				cmp, compatible := versions(s.Version, o.Version)
-				if !compatible {
-					return fail(domain.ServiceUnavailable)
-				}
-				if h.Get("Breans-Pending") == "1" || cmp >= 0 && h.Get("Breans-Draining") == "" {
-					return nil
-				}
-				if exited != nil {
-					return fail(domain.ServiceUnavailable)
-				}
-				if h.Get("Breans-Draining") == "" {
-					_, headers, e := c.status(ctx, http.Header{"Breans-Drain": {"1"}})
-					if e == nil && headers.Get("Breans-Pending") == "1" {
-						return nil
-					}
-					if e == nil && headers.Get("Breans-Draining") == "" {
-						return fail(domain.ServiceUnavailable)
-					}
-				}
-			} else if exited == nil {
-				// A server holding its lock may still be starting or shutting down.
-				probe, e := instance.Lock(home, "service.lock")
-				if e == nil {
-					probe.Close()
-					exited, e = start(home, o)
-					if e != nil {
-						return fail(domain.ServiceUnavailable)
-					}
-				} else if !errors.Is(e, syscall.EWOULDBLOCK) {
-					return fail(domain.ServiceUnavailable)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fail(domain.ServiceUnavailable)
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+	return nil, fail(domain.Cancelled)
+}
+
+func stopped(home string) (bool, error) {
+	probe, err := instance.Lock(home, "service.lock")
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fail(domain.ServiceUnavailable)
+	}
+	probe.Close()
+	return true, nil
+}
+
+func (c *Client) connect(ctx context.Context, home string, o Options) error {
+	lock, err := starter(ctx, home)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	ticker := time.NewTicker(domain.ServicePoll)
+	defer ticker.Stop()
+	var exited <-chan error
+	for ctx.Err() == nil {
+		status, err := c.Status(ctx)
+		if err == nil {
+			ready, e := c.reuse(ctx, home, o.Version, status, exited != nil)
+			if e != nil || ready {
+				return e
+			}
+		} else if exited == nil {
+			free, e := stopped(home)
+			if e != nil {
+				return e
+			}
+			if free {
+				exited, e = start(home, o)
+				if e != nil {
+					return e
 				}
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return fail(domain.ServiceUnavailable)
 		case cause := <-exited:
-			// A competing explicit serve may have won the bind.
+			// An explicit serve may have won the race to bind.
 			if _, e := c.Status(ctx); e != nil {
-				var exit *exec.ExitError
-				if errors.As(cause, &exit) && exit.ExitCode() == 2 {
-					return fail(domain.SettingInvalid)
+				if cause != nil {
+					return cause
 				}
 				return fail(domain.ServiceUnavailable)
 			}
@@ -135,56 +138,107 @@ func (c *Client) connect(ctx context.Context, home string, o Options) error {
 	return fail(domain.ServiceUnavailable)
 }
 
-func start(home string, o Options) (<-chan error, error) {
-	exe := o.Executable
-	if exe == "" {
-		exe = "breans-speech"
+func (c *Client) reuse(ctx context.Context, home, want string, s Status, started bool) (bool, error) {
+	cmp, compatible := versions(s.Version, want)
+	if !compatible || started && cmp < 0 {
+		return false, fail(domain.VersionConflict)
 	}
-	args := []string{"serve"}
-	if o.IdleExit != nil {
-		args = append(args, "--idle-exit", o.IdleExit.String())
+	if !s.Draining {
+		digest, readErr := settings.Fingerprint(home)
+		same, err := instance.MatchesConfig(home, digest)
+		if err != nil {
+			return false, fail(domain.CodeOf(err))
+		}
+		if cmp >= 0 && same && readErr == nil {
+			return true, nil
+		}
+		s, err = c.Drain(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !s.Draining {
+			return false, fail(domain.VersionConflict)
+		}
 	}
-	cmd := exec.Command(exe, args...)
-	cmd.Env = append(append(os.Environ(), o.Env...), "BREANS_SPEECH_HOME="+home)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
-	return exited, nil
+	// Recovery must remain possible. A draining service rejects all new work.
+	return s.PendingResults > 0, nil
 }
 
-// Release versions are numeric triples. Build metadata never affects ordering.
-func versions(running, want string) (int, bool) {
-	parse := func(v string) ([3]int, bool) {
-		v, _, _ = strings.Cut(strings.TrimPrefix(v, "v"), "+")
-		parts := strings.Split(v, ".")
-		var n [3]int
-		if len(parts) != len(n) {
-			return n, false
+// Stop drains the local instance and waits for its lock to be released.
+// It never starts a service or requires a compatible build or valid settings.
+func Stop(ctx context.Context, home string) error {
+	home, err := instance.Home(home)
+	if err != nil {
+		return fail(domain.CodeOf(err))
+	}
+	if _, err := os.Lstat(home); os.IsNotExist(err) {
+		return nil
+	}
+	path, err := instance.Socket(home)
+	if err != nil {
+		return fail(domain.CodeOf(err))
+	}
+	bounded, cancel := context.WithTimeout(ctx, domain.StartTimeout)
+	draining, err := beginStop(bounded, home, path)
+	cancel()
+	if err != nil || draining == nil {
+		if ctx.Err() != nil {
+			return fail(domain.Cancelled)
 		}
-		for i, s := range parts {
-			x, err := strconv.Atoi(s)
-			if err != nil || x < 0 {
-				return n, false
+		return err
+	}
+	ticker := time.NewTicker(domain.ServicePoll)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		free, err := stopped(home)
+		if err != nil || free {
+			return err
+		}
+		// Another client can start a replacement between probes.
+		if info, e := os.Stat(path); e == nil && !os.SameFile(info, draining) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+	return fail(domain.Cancelled)
+}
+
+func beginStop(ctx context.Context, home, path string) (os.FileInfo, error) {
+	lock, err := starter(ctx, home)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	c := localClient(path)
+	defer c.Close()
+	ticker := time.NewTicker(domain.ServicePoll)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		free, err := stopped(home)
+		if err != nil || free {
+			return nil, err
+		}
+		// An explicit serve holds its lock while still preparing the socket.
+		if info, err := os.Stat(path); err == nil {
+			status, err := c.Drain(ctx)
+			if err == nil {
+				if !status.Draining {
+					return nil, fail(domain.VersionConflict)
+				}
+				return info, nil
 			}
-			n[i] = x
+			var problem *Error
+			if !errors.As(err, &problem) || problem.Code != string(domain.ServiceUnavailable) {
+				return nil, err
+			}
 		}
-		return n, true
-	}
-	a, ok := parse(running)
-	b, valid := parse(want)
-	if !ok || !valid || a[0] != b[0] {
-		return 0, false
-	}
-	for i := range a {
-		if a[i] < b[i] {
-			return -1, true
-		}
-		if a[i] > b[i] {
-			return 1, true
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
 		}
 	}
-	return 0, true
+	return nil, fail(domain.ServiceUnavailable)
 }

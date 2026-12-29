@@ -135,15 +135,17 @@ type ModelStatus struct {
 
 // Status reports effective instance limits and the current pack inventory.
 type Status struct {
-	Installing string                     `json:"-"`
-	Ready      bool                       `json:"ready"`
-	Version    string                     `json:"version"`
-	Queue      int                        `json:"queue"`
-	Limits     map[string]domain.Coverage `json:"limits"`
-	Memory     domain.Limit               `json:"-"`
-	QueueLimit domain.Limit               `json:"-"`
-	Disk       domain.Limit               `json:"-"`
-	Models     []ModelStatus              `json:"models"`
+	Installing     string                     `json:"installing,omitempty"`
+	Draining       bool                       `json:"draining"`
+	PendingResults int                        `json:"pending_results"`
+	Ready          bool                       `json:"ready"`
+	Version        string                     `json:"version"`
+	Queue          int                        `json:"queue"`
+	Limits         map[string]domain.Coverage `json:"limits"`
+	Memory         domain.Limit               `json:"-"`
+	QueueLimit     domain.Limit               `json:"-"`
+	Disk           domain.Limit               `json:"-"`
+	Models         []ModelStatus              `json:"models"`
 }
 
 // Status applies the same ceilings as scheduling and planning.

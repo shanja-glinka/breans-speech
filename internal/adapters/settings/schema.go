@@ -2,6 +2,7 @@ package settings
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -134,4 +135,14 @@ func (d declaration) parse(value any, raw bool) (any, bool) {
 		return str, err == nil && v >= 0 && v <= domain.MaxIdle
 	}
 	return nil, false
+}
+
+// Declarations returns the documented defaults before instance-specific overrides.
+func Declarations(cat domain.Catalogue) []ports.Setting {
+	fields := declarations(cat)
+	out := make([]ports.Setting, 0, len(fields))
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		out = append(out, fields[name].Setting)
+	}
+	return out
 }

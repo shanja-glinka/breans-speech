@@ -63,3 +63,19 @@ func TestErrorDelivery(t *testing.T) {
 		t.Fatal("diagnostic overwritten or duplicated")
 	}
 }
+
+func TestDoctorOutput(t *testing.T) {
+	var out bytes.Buffer
+	c := command{name: "doctor"}
+	if code := c.diagnosis(&out, client.Status{Ready: true}, nil); code != 0 || out.String() != "All checks passed.\n" {
+		t.Fatal("missing success summary")
+	}
+	out.Reset()
+	problems := []client.Error{{Code: "engine_failed"}, {Code: "decoder_missing", Message: "Decoder missing."}}
+	if code := c.diagnosis(&out, client.Status{}, problems); code != 5 {
+		t.Fatal(code)
+	}
+	if strings.Count(out.String(), "\n") != 2 || !strings.Contains(out.String(), "Install a verified worker") || !strings.Contains(out.String(), "Set ffmpeg_path") {
+		t.Fatal("missing one-line fixes")
+	}
+}

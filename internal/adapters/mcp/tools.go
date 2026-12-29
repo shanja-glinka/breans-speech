@@ -75,7 +75,7 @@ func (t *tools) status(ctx context.Context, _ *sdk.CallToolRequest, _ struct{}) 
 			installed = append(installed, m.ID+"/"+m.Variant)
 		}
 	}
-	return reply(fmt.Sprintf("Ready %t. Queued %d. Installed packs %d.", s.Ready, s.Queue, len(installed)), map[string]any{"ready": s.Ready, "models": installed, "limits": s.Limits, "queue": s.Queue, "installing": s.Installing, "version": s.Version})
+	return reply(fmt.Sprintf("Ready %t. Queued %d. Installed packs %d.", s.Ready, s.Queue, len(installed)), map[string]any{"ready": s.Ready, "models": installed, "limits": s.Limits, "queue": s.Queue, "draining": s.Draining, "pending_results": s.PendingResults, "installing": s.Installing, "version": s.Version})
 }
 
 func (t *tools) transcribe(ctx context.Context, _ *sdk.CallToolRequest, in transcribeInput) (*sdk.CallToolResult, any, error) {

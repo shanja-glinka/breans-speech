@@ -34,15 +34,15 @@ func main() {
 func run(ctx context.Context) int {
 	cat, err := catalogue.Load()
 	if err != nil {
-		return cli.Failure(os.Stderr, domain.PackCorrupt)
+		return cli.Failure(os.Args[1:], os.Stdout, os.Stderr, domain.PackCorrupt)
 	}
 	home, err := instance.Home("")
 	if err != nil {
-		return cli.Failure(os.Stderr, domain.CodeOf(err))
+		return cli.Failure(os.Args[1:], os.Stdout, os.Stderr, domain.CodeOf(err))
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return cli.Failure(os.Stderr, domain.ServiceUnavailable)
+		return cli.Failure(os.Args[1:], os.Stdout, os.Stderr, domain.ServiceUnavailable)
 	}
 	return cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, commands(home, exe, cat))
 }
@@ -77,7 +77,7 @@ func openInstance(home string, cat domain.Catalogue) (ports.Instance, error) {
 	if err != nil {
 		return ports.Instance{}, err
 	}
-	return ports.Instance{Service: service, Options: config.Options, Settings: config.Settings, Pending: store.Pending,
+	return ports.Instance{Service: service, Options: config.Options, Settings: config.Settings, Pending: store.Pending, ConfigDigest: config.Digest,
 		Diagnose: service.Diagnose,
 		Close:    func() { service.Close(); supervisor.Close() }}, nil
 }

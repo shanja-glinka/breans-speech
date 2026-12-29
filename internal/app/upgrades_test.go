@@ -63,6 +63,10 @@ func TestUpgradeRetryAndClose(t *testing.T) {
 	if !s.Busy() || s.upgrades.status() != "model/best" {
 		t.Fatal("overlapping or invisible installation")
 	}
+	s.StopUpgrades()
+	s.upgrades.wg.Wait()
+	// A job accepted just before drain may finish after cancellation.
+	s.upgrade("other/best")
 	s.Close()
 	if s.Busy() || p.calls.Load() != 2 {
 		t.Fatal("background installation survived shutdown")

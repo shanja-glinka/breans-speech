@@ -6,12 +6,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/shanja-glinka/breans-speech/client"
 	"github.com/shanja-glinka/breans-speech/internal/domain"
@@ -28,12 +30,13 @@ breans-speech settings explain
 breans-speech serve [--idle-exit DURATION] [--tcp ADDRESS --token-file FILE]
 breans-speech mcp [--allow-dir DIR]... [--wait DURATION]
 breans-speech doctor
+breans-speech stop
 breans-speech version
 
 Every command accepts --json. Configure settings.toml and policy.toml in
 BREANS_SPEECH_HOME. Development workers require allow_engine_override = true.
 Exit codes are 0 success, 2 usage or settings, 3 input, 4 model or policy,
-5 service or recognition, 130 cancelled.`
+5 service, recognition or doctor problems, 130 cancelled.`
 
 // Commands wires the client and the two long-lived entry points.
 type Commands struct {
@@ -114,13 +117,13 @@ func parse(args []string) (command, error) {
 		c.argument = words[1]
 		if c.name != "transcribe" {
 			for name := range c.request {
-				if name != "variant" && !(name == "language" && c.name == "models install") {
+				if name != "variant" && (name != "language" || c.name != "models install") {
 					return c, invalid
 				}
 			}
 			c.request["model"] = c.argument
 		}
-	case "models list", "settings explain", "doctor", "version":
+	case "models list", "settings explain", "doctor", "stop", "version":
 		if len(words) != 1 || len(c.request) > 0 {
 			return c, invalid
 		}
@@ -166,7 +169,7 @@ func exitCode(code domain.Code) int {
 		return 2
 	case domain.FileNotFound, domain.AudioUnreadable, domain.DecoderMissing, domain.PathNotAllowed:
 		return 3
-	case domain.ModelUnknown, domain.LanguageUnsupported, domain.ModelNotInstalled, domain.PolicyDenied, domain.PackCorrupt, domain.DiskFull, domain.DownloadFailed:
+	case domain.ModelInvalid, domain.ModelUnknown, domain.LanguageUnsupported, domain.ModelNotInstalled, domain.PolicyDenied, domain.PackCorrupt, domain.DiskFull, domain.DownloadFailed:
 		return 4
 	default:
 		return 5
@@ -195,6 +198,10 @@ func Run(ctx context.Context, args []string, out, diag io.Writer, cmd Commands) 
 		_, err = fmt.Fprintln(out, usage)
 	case "version":
 		err = c.write(out, map[string]string{"version": cmd.Version}, cmd.Version)
+	case "stop":
+		if err = client.Stop(ctx, cmd.Home); err == nil {
+			err = c.write(out, map[string]bool{"stopped": true}, "Service stopped.")
+		}
 	case "transcribe":
 		return c.transcribe(ctx, cmd, out, diag)
 	default:
@@ -202,6 +209,13 @@ func Run(ctx context.Context, args []string, out, diag io.Writer, cmd Commands) 
 		conn, err = cmd.Connect(ctx)
 		if err == nil {
 			defer conn.Close()
+			if c.name == "doctor" {
+				status, problems, e := conn.Doctor(ctx)
+				if e != nil {
+					return c.offline(out, diag, e)
+				}
+				return c.diagnosis(out, status, problems)
+			}
 			err = c.execute(ctx, conn, cmd.Catalogue, out)
 		} else if c.name == "doctor" {
 			return c.offline(out, diag, err)
@@ -325,7 +339,7 @@ func (c command) transcribe(ctx context.Context, cmd Commands, out, diag io.Writ
 	defer conn.Close()
 	var progress func(client.Job)
 	if f, ok := diag.(*os.File); ok && terminal(f) {
-		progress = func(j client.Job) { fmt.Fprintf(f, "%s %g seconds\n", j.State, j.ProcessedSeconds) }
+		progress = func(j client.Job) { _, _ = fmt.Fprintf(f, "%s %g seconds\n", j.State, j.ProcessedSeconds) }
 	}
 	job, err := conn.Transcribe(ctx, file, opts, progress)
 	if err != nil && job.Error == nil {
@@ -350,7 +364,11 @@ func (c command) deliver(j client.Job, out, diag io.Writer, confirm func() error
 	if t.Truncated {
 		text = fmt.Sprintf("[Truncated after %g seconds by %s]\n%s", t.ProcessedSeconds, t.Limit.Source, text)
 	}
-	if err := c.write(out, t, text); err != nil {
+	result := struct {
+		*client.Transcript
+		Plan *client.Plan `json:"plan"`
+	}{t, j.Plan}
+	if err := c.write(out, result, text); err != nil {
 		return c.finish(diag, domain.Fail(domain.ServiceUnavailable))
 	}
 	return c.finish(diag, confirm())
@@ -368,12 +386,6 @@ func (c command) execute(ctx context.Context, conn *client.Client, cat domain.Ca
 			lines = append(lines, fmt.Sprintf("%s = %v (%s)  %s", v.Name, v.Value, v.Source, v.Help))
 		}
 		return c.write(out, values, strings.Join(lines, "\n"))
-	case "doctor":
-		status, problems, err := conn.Doctor(ctx)
-		if err != nil {
-			return err
-		}
-		return c.diagnosis(out, status, problems)
 	}
 	models, err := conn.Models(ctx)
 	if err != nil {
@@ -430,8 +442,7 @@ func (c command) changePack(ctx context.Context, conn *client.Client, cat domain
 	return c.write(out, key, "Installed "+key.Model+"/"+key.Variant)
 }
 
-func (c command) diagnosis(out io.Writer, status client.Status, problems []client.Error) error {
-	var lines []string
+func (c command) diagnosis(out io.Writer, status client.Status, problems []client.Error) int {
 	for i := range problems {
 		p := &problems[i]
 		switch domain.Code(p.Code) {
@@ -451,32 +462,49 @@ func (c command) diagnosis(out io.Writer, status client.Status, problems []clien
 			p.Action = "Set ffmpeg_path to a working ffmpeg executable."
 		}
 	}
-	lines = []string{fmt.Sprintf("Version %s\nReady: %t\nQueued: %d", status.Version, status.Ready, status.Queue)}
+	lines := make([]string, 0, len(problems))
 	for _, p := range problems {
 		lines = append(lines, p.Message+" "+p.Action)
 	}
-	return c.write(out, struct {
+	if len(problems) == 0 {
+		lines = append(lines, "All checks passed.")
+	}
+	if err := c.write(out, struct {
 		client.Status
 		Problems []client.Error `json:"problems"`
-	}{status, problems}, strings.Join(lines, "\n"))
+	}{status, problems}, strings.Join(lines, "\n")); err != nil || len(problems) > 0 {
+		return 5
+	}
+	return 0
 }
 
 func (c command) offline(out, diag io.Writer, err error) int {
-	p := client.Error{Code: string(domain.ServiceUnavailable), Message: "The speech service did not start.", Action: "Run breans-speech serve to see its startup diagnostic."}
+	code := domain.CodeOf(err)
 	var problem *client.Error
 	if errors.As(err, &problem) {
-		switch domain.Code(problem.Code) {
-		case domain.PolicyDenied:
-			p = client.Error{Code: problem.Code, Message: "The instance home is not private.", Action: "Use a home owned by the current user with mode 0700."}
-		case domain.SettingInvalid:
-			p = client.Error{Code: problem.Code, Message: "Invalid instance configuration.", Action: "Correct unknown fields or invalid limits in the policy and settings."}
-		}
+		code = domain.Code(problem.Code)
 	}
-	if e := c.diagnosis(out, client.Status{}, []client.Error{p}); e != nil {
-		return c.finish(diag, e)
+	if code == domain.Cancelled {
+		return c.finish(diag, err)
 	}
-	return exitCode(domain.ServiceUnavailable)
+	e := domain.Fail(code)
+	p := client.Error{Code: string(e.Code), Message: e.Message, Action: e.Action, Retryable: e.Retryable}
+	switch code {
+	case domain.ServiceUnavailable:
+		p.Action = "Run breans-speech serve to see its startup diagnostic."
+	case domain.HomeUnsafe:
+		p.Action = "Use a home owned by the current user with mode 0700."
+	case domain.SettingInvalid:
+		p.Action = "Correct unknown fields or invalid limits in policy.toml, settings.toml and the environment."
+	}
+	return c.diagnosis(out, client.Status{}, []client.Error{p})
 }
 
 // Failure renders a startup error before command dispatch.
-func Failure(diag io.Writer, code domain.Code) int { return command{}.finish(diag, domain.Fail(code)) }
+func Failure(args []string, out, diag io.Writer, code domain.Code) int {
+	c := command{json: slices.Contains(args, "--json")}
+	if parsed, err := parse(args); err == nil && parsed.name == "doctor" {
+		return c.offline(out, diag, domain.Fail(code))
+	}
+	return c.finish(diag, domain.Fail(code))
+}

@@ -113,10 +113,11 @@ func TestSupervisor(t *testing.T) {
 	t.Run("window deadline survives progress", func(t *testing.T) {
 		s := New(worker(t, "progress"), time.Minute)
 		defer s.Close()
-		if domain.WorkerWindowTimeout(domain.SampleRate) != domain.WorkerResponseTimeout+6*time.Second {
+		if s.budgets.Window(domain.SampleRate) != domain.WorkerResponseTimeout+6*time.Second {
 			t.Fatal("unexpected window budget")
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 2*domain.WorkerResponseTimeout)
+		s.budgets.Response = 250 * time.Millisecond
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
 		var reports int
 		err := s.Run(ctx, run, func(_ int, recognize domain.Recognize) error {
@@ -131,10 +132,26 @@ func TestSupervisor(t *testing.T) {
 		t.Run("deadline "+mode, func(t *testing.T) {
 			s := New(worker(t, mode), time.Minute)
 			defer s.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
 			defer cancel()
 			if err := s.Run(ctx, run, once); domain.CodeOf(err) != domain.Cancelled || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				t.Fatalf("deadline: %v", err)
+			}
+		})
+	}
+	for _, mode := range []string{"loading", "slow"} {
+		t.Run("supervisor budget "+mode, func(t *testing.T) {
+			s := New(worker(t, mode), 0)
+			defer s.Close()
+			if mode == "loading" {
+				s.budgets.Load = 200 * time.Millisecond
+			} else {
+				s.budgets.Response = 200 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			if err := s.Run(ctx, run, once); domain.CodeOf(err) != domain.EngineFailed || ctx.Err() != nil || s.current != nil {
+				t.Fatalf("supervisor timeout: %v", err)
 			}
 		})
 	}
@@ -165,7 +182,7 @@ func TestSupervisor(t *testing.T) {
 		"slow": domain.Cancelled, "blocked": domain.Cancelled, "version": domain.EngineFailed,
 		"garbage": domain.EngineFailed, "output": domain.EngineFailed, "stderr": domain.EngineFailed,
 		"crash": domain.EngineFailed, "memory": domain.MemoryLimit, "wrongid": domain.EngineFailed,
-		"exit99": domain.MemoryLimit, "badmodel": domain.PackCorrupt, "error": domain.LanguageUnsupported,
+		"exit99": domain.MemoryLimit, "badmodel": domain.ModelInvalid, "error": domain.LanguageUnsupported,
 		"noid": domain.LanguageUnsupported, "wrongerrorid": domain.EngineFailed,
 	} {
 		t.Run(mode, func(t *testing.T) {
@@ -174,6 +191,7 @@ func TestSupervisor(t *testing.T) {
 			attempt := run
 			if mode == "memory" {
 				attempt.MemoryMB = 32
+				s.budgets.Sample = 50 * time.Millisecond
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()

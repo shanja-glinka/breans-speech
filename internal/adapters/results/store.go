@@ -178,17 +178,18 @@ func (s *Store) Sweep(now time.Time) (time.Time, error) {
 	return next, nil
 }
 
-// Pending conservatively keeps the instance alive on a directory read error.
+// Pending counts published subscriptions, including those recovered after a crash.
 // The application timer removes expired results independently of clients.
-func (s *Store) Pending() bool {
+func (s *Store) Pending() (int, error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		return true
+		return 0, storageError(err)
 	}
+	count := 0
 	for _, entry := range entries {
 		if valid(entry.Name()) {
-			return true
+			count++
 		}
 	}
-	return false
+	return count, nil
 }

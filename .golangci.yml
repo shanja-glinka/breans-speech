@@ -1,0 +1,16 @@
+version: "2"
+
+linters:
+  default: standard
+  exclusions:
+    rules:
+      # Tests use in-memory writers and best-effort fixture cleanup.
+      - path: _test\.go$
+        linters: [errcheck]
+      # Close and unlink here release resources. Publication checks close errors explicitly.
+      - source: '(^|\s)(defer )?([[:alnum:]_.]+\.Close|os\.Remove|discard)\('
+        linters: [errcheck]
+      # The Darwin RSS guard needs proc_pidinfo in a static, cgo-free build.
+      - path: internal/adapters/process/rss_darwin\.go$
+        text: 'SA1019: .*SYS_PROC_INFO'
+        linters: [staticcheck]

@@ -166,7 +166,7 @@ func (s *Service) submit(ctx context.Context, input *os.File, o domain.Options, 
 	sub := &subscription{work: f, done: make(chan struct{})}
 	sub.detach = func() bool { return false }
 	if attached {
-		sub.detach = context.AfterFunc(ctx, func() { s.Leave(id) })
+		sub.detach = context.AfterFunc(ctx, func() { _ = s.Leave(id) })
 	}
 	q.subscribers[id], f.subscribers[id] = sub, sub
 	s.startLocked()
@@ -340,9 +340,7 @@ func (s *Service) result(id string) (domain.Job, error) {
 		return domain.Job{}, err
 	}
 	if j.ExpiresAt == nil || !s.config.Now().Before(*j.ExpiresAt) {
-		if err := s.config.Results.Delete(id); err != nil {
-			return domain.Job{}, err
-		}
+		// The expiry timer owns deletion even when a reader arrives first.
 		return domain.Job{}, domain.Fail(domain.JobNotFound)
 	}
 	return j, nil
@@ -365,7 +363,7 @@ func (s *Service) Close() {
 	}
 	q.mu.Unlock()
 	for _, id := range ids {
-		s.Leave(id)
+		_ = s.Leave(id)
 	}
 	q.idle.Wait()
 	s.upgrades.close()

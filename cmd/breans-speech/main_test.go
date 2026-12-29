@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -117,6 +118,8 @@ func serviceHome(t *testing.T) string {
 	t.Setenv("BREANS_SPEECH_ENGINE_TRANSCRIBE_CPP", exe)
 	t.Setenv("BREANS_SPEECH_ENGINE_TINYASR", exe)
 	t.Setenv("SPEECH_FIXTURE", "1")
+	// Doctor must be deterministic on machines without a system decoder.
+	t.Setenv("BREANS_SPEECH_FFMPEG_PATH", "/usr/bin/true")
 	t.Setenv("SPEECH_RELEASE", client.Version)
 	if err := os.WriteFile(filepath.Join(home, "policy.toml"), []byte("allow_engine_override = true\nmemory_cap_mb = 512\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -195,11 +198,14 @@ func TestStandalone(t *testing.T) {
 		t.Fatal("installed model unavailable")
 	}
 	path := testWave(t, home)
-	var result client.Transcript
+	var result struct {
+		client.Transcript
+		Plan *client.Plan
+	}
 	if err := json.Unmarshal(call("transcribe", path), &result); err != nil {
 		t.Fatal(err)
 	}
-	if !result.Speech || result.Truncated || result.DurationSeconds == nil || result.ProcessedSeconds != 31 || len(result.Models) != 1 || len(result.Segments) != 2 || result.Language != "ru" {
+	if result.Plan == nil || len(result.Plan.Reasons) == 0 || !result.Speech || result.Truncated || result.DurationSeconds == nil || result.ProcessedSeconds != 31 || len(result.Models) != 1 || len(result.Segments) != 2 || result.Language != "ru" {
 		t.Fatal("bad detection or coverage")
 	}
 	if err := json.Unmarshal(call("transcribe", path, "--max-seconds", "1.25", "--language", "en"), &result); err != nil {
@@ -214,7 +220,8 @@ func TestStandalone(t *testing.T) {
 		t.Fatal("confirmed text retained")
 	}
 	call("models", "remove", "fixture")
-	if !bytes.Contains(call("doctor"), []byte(`"ready":false`)) {
+	var out, diag bytes.Buffer
+	if code := cli.Run(t.Context(), []string{"doctor", "--json"}, &out, &diag, cmd); code != 5 || !bytes.Contains(out.Bytes(), []byte(`"code":"model_not_installed"`)) {
 		t.Fatal("model survived removal")
 	}
 }
@@ -229,6 +236,29 @@ func synchronous(t *testing.T, home, path string) {
 	}}
 	defer tr.CloseIdleConnections()
 	c := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	// An older client cannot change state by sending control headers on a read.
+	req, err := http.NewRequestWithContext(t.Context(), "GET", "http://localhost/v1/status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"Drain", "Doctor"} {
+		req.Header.Set("Breans-"+key, "1")
+	}
+	response, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var status client.Status
+	if err = json.NewDecoder(response.Body).Decode(&status); err != nil || status.Draining || !status.Ready {
+		t.Fatal("status read changed admission", err)
+	}
+	for key := range response.Header {
+		if strings.HasPrefix(key, "Breans-") {
+			t.Fatal("unexpected service control header")
+		}
+	}
+
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -356,9 +386,8 @@ func TestVersionReplacement(t *testing.T) {
 		t.Fatal("downgraded newer service")
 	}
 	o.Version = "2.0.0"
-	if _, err := client.Connect(t.Context(), o); err == nil {
-		t.Fatal("incompatible service accepted")
-	}
+	_, err = client.Connect(t.Context(), o)
+	expectCode(t, err, domain.VersionConflict)
 }
 
 func TestRejectPipe(t *testing.T) {

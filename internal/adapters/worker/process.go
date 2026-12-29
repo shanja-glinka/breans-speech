@@ -19,6 +19,7 @@ import (
 )
 
 type child struct {
+	budgets  domain.WorkerBudgets
 	cmd      *exec.Cmd
 	group    group
 	input    io.WriteCloser
@@ -44,7 +45,7 @@ func arguments(run domain.Run, files map[string]string) []string {
 	return append(args, "--memory-cap-mb", strconv.Itoa(run.MemoryMB))
 }
 
-func launch(run domain.Run, assets domain.Assets) (*child, error) {
+func launch(run domain.Run, assets domain.Assets, budgets domain.WorkerBudgets) (*child, error) {
 	if !filepath.IsAbs(assets.Executable) || run.MemoryMB <= 0 || run.MemoryMB > math.MaxInt64/domain.MiB {
 		return nil, domain.Fail(domain.EngineFailed)
 	}
@@ -83,7 +84,7 @@ func launch(run domain.Run, assets domain.Assets) (*child, error) {
 		g.close()
 		return nil, domain.Fail(domain.EngineFailed)
 	}
-	p := &child{cmd: cmd, group: g, input: input, output: bufio.NewReaderSize(output, domain.WorkerLineBytes), stopped: make(chan struct{})}
+	p := &child{budgets: budgets, cmd: cmd, group: g, input: input, output: bufio.NewReaderSize(output, domain.WorkerLineBytes), stopped: make(chan struct{})}
 	if run.Class == domain.Batch {
 		// Sandboxed macOS can deny even a priority decrease. The protocol
 		// thread limit still restricts batch CPU usage in that case.
@@ -98,12 +99,12 @@ func launch(run domain.Run, assets domain.Assets) (*child, error) {
 
 func (p *child) discard(diagnostics io.Reader) {
 	if _, err := io.CopyN(io.Discard, diagnostics, domain.WorkerStderrBytes+1); err == nil {
-		p.stop(domain.EngineFailed)
+		_ = p.stop(domain.EngineFailed)
 	}
 }
 
 func (p *child) guard(limit int64) {
-	ticker := time.NewTicker(domain.WorkerSampleInterval)
+	ticker := time.NewTicker(p.budgets.Sample)
 	defer ticker.Stop()
 	for {
 		select {
@@ -112,11 +113,11 @@ func (p *child) guard(limit int64) {
 		case <-ticker.C:
 			rss, err := process.ResidentBytes(p.cmd.Process.Pid)
 			if err != nil {
-				p.stop(domain.EngineFailed)
+				_ = p.stop(domain.EngineFailed)
 				return
 			}
 			if rss > limit {
-				p.stop(domain.MemoryLimit)
+				_ = p.stop(domain.MemoryLimit)
 				return
 			}
 		}

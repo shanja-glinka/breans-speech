@@ -23,6 +23,8 @@ const (
 	IdleExit = DefaultIdle
 	// ShutdownTimeout bounds cleanup of connections on a signal.
 	ShutdownTimeout = 5 * time.Second
+	// StartupLineBytes allows one safe JSON error within the HTTP header budget.
+	StartupLineBytes = HeaderBytes
 	// StartTimeout includes slow filesystem and loader startup.
 	StartTimeout = time.Minute
 	// ServicePoll bounds readiness and idle detection latency.

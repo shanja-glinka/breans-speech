@@ -22,9 +22,19 @@ const (
 	WorkerBatchNice = 19
 )
 
-// WorkerWindowTimeout is the service deadline for a full exchange. Allow
+// WorkerBudgets separates startup, silence and memory polling from the job context.
+type WorkerBudgets struct {
+	Load, Response, Sample time.Duration
+}
+
+// DefaultWorkerBudgets returns independent production deadlines for each supervisor.
+func DefaultWorkerBudgets() WorkerBudgets {
+	return WorkerBudgets{Load: WorkerLoadTimeout, Response: WorkerResponseTimeout, Sample: WorkerSampleInterval}
+}
+
+// Window is the service deadline for a full exchange. Allow
 // six times the input duration for slow inference and repeated host pauses.
 // Progress cannot extend this deadline.
-func WorkerWindowTimeout(samples int) time.Duration {
-	return WorkerResponseTimeout + 6*time.Duration(samples)*(time.Second/SampleRate)
+func (b WorkerBudgets) Window(samples int) time.Duration {
+	return b.Response + 6*time.Duration(samples)*(time.Second/SampleRate)
 }

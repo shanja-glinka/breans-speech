@@ -1,10 +1,9 @@
 package settings
 
 import (
-	"errors"
+	"crypto/sha256"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 
 // Effective separates instance configuration from per-transcription options.
 type Effective struct {
+	Digest   [sha256.Size]byte
 	App      app.Config
 	Idle     time.Duration
 	FFmpeg   string
@@ -24,15 +24,8 @@ type Effective struct {
 	Settings []ports.Setting
 }
 
-func read(path string, dst any) error {
-	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > domain.ConfigBytes {
-		return domain.Fail(domain.SettingInvalid)
-	}
-	metadata, err := toml.DecodeFile(path, dst)
+func decode(data []byte, dst any) error {
+	metadata, err := toml.Decode(string(data), dst)
 	// Nested map entries are checked against the catalogue by schema.file.
 	_, dynamic := dst.(*map[string]any)
 	if err != nil || !dynamic && len(metadata.Undecoded()) > 0 {
@@ -41,7 +34,7 @@ func read(path string, dst any) error {
 	return nil
 }
 
-func policy(home string) (domain.Policy, error) {
+func policy(data []byte) (domain.Policy, error) {
 	// Start closed for overrides even when no operator file exists.
 	p := struct {
 		Models    []string `toml:"allowed_models"`
@@ -52,7 +45,7 @@ func policy(home string) (domain.Policy, error) {
 		Downloads bool     `toml:"allow_downloads"`
 		Override  bool     `toml:"allow_engine_override"`
 	}{Downloads: true}
-	if err := read(filepath.Join(home, "policy.toml"), &p); err != nil {
+	if err := decode(data, &p); err != nil {
 		return domain.Policy{}, err
 	}
 	if p.Memory < 0 || p.Memory > domain.MaxMemoryMB || p.Seconds < 0 || p.Seconds > int(domain.Longest.Seconds()) || p.Disk < 0 {
@@ -115,13 +108,17 @@ func (s schema) environment() error {
 
 // Load merges the layers independently of map order. Policy is never a layer.
 func Load(home string, cat domain.Catalogue, request map[string]string) (Effective, error) {
-	p, err := policy(home)
+	files, err := snapshot(home)
+	if err != nil {
+		return Effective{}, err
+	}
+	p, err := policy(files.policy)
 	if err != nil {
 		return Effective{}, err
 	}
 	s := schema(declarations(cat))
 	var file map[string]any
-	if err = read(filepath.Join(home, "settings.toml"), &file); err != nil {
+	if err = decode(files.settings, &file); err != nil {
 		return Effective{}, err
 	}
 	if err = s.file("", file); err != nil {
@@ -135,7 +132,9 @@ func Load(home string, cat domain.Catalogue, request map[string]string) (Effecti
 			return Effective{}, err
 		}
 	}
-	return s.resolve(cat, p)
+	result, err := s.resolve(cat, p)
+	result.Digest = files.digest
+	return result, err
 }
 
 func (s schema) resolve(cat domain.Catalogue, p domain.Policy) (Effective, error) {

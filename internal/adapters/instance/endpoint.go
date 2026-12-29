@@ -6,10 +6,23 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/shanja-glinka/breans-speech/internal/domain"
 	"golang.org/x/sys/unix"
 )
+
+// Models are data, so on Linux they do not belong in the configuration folder.
+func dataDir() (string, error) {
+	if runtime.GOOS != "linux" {
+		return os.UserConfigDir()
+	}
+	if dir := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(dir) {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".local", "share"), err
+}
 
 // Home resolves the explicit option before the instance environment.
 func Home(home string) (string, error) {
@@ -17,7 +30,7 @@ func Home(home string) (string, error) {
 		home = os.Getenv("BREANS_SPEECH_HOME")
 	}
 	if home == "" {
-		base, err := os.UserConfigDir()
+		base, err := dataDir()
 		if err != nil {
 			return "", domain.Fail(domain.SettingInvalid)
 		}
@@ -34,8 +47,8 @@ func private(dir string) error {
 		return domain.Fail(domain.ServiceUnavailable)
 	}
 	var info unix.Stat_t
-	if unix.Lstat(dir, &info) != nil || info.Mode&unix.S_IFMT != unix.S_IFDIR || info.Mode&0777 != 0700 || int(info.Uid) != os.Geteuid() {
-		return domain.Fail(domain.PolicyDenied)
+	if unix.Lstat(dir, &info) != nil || info.Mode&unix.S_IFMT != unix.S_IFDIR || info.Mode&07777 != 0700 || int(info.Uid) != os.Geteuid() {
+		return domain.Fail(domain.HomeUnsafe)
 	}
 	return nil
 }
@@ -90,4 +103,18 @@ func SameUser(conn *net.UnixConn) bool {
 	ok := false
 	err = raw.Control(func(fd uintptr) { ok = peer(int(fd), os.Geteuid()) })
 	return err == nil && ok
+}
+
+// MatchesConfig compares the live service's startup fingerprint without taking its lock.
+func MatchesConfig(home string, digest [sha256.Size]byte) (bool, error) {
+	f, err := os.OpenFile(filepath.Join(home, "service.lock"), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return false, domain.Fail(domain.ServiceUnavailable)
+	}
+	defer f.Close()
+	var current [sha256.Size]byte
+	if _, err = f.ReadAt(current[:], 0); err != nil {
+		return false, nil
+	}
+	return current == digest, nil
 }

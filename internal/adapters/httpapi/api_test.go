@@ -148,3 +148,30 @@ func TestInterruptedUpload(t *testing.T) {
 		}()
 	}
 }
+
+func TestDiagnosticRoutes(t *testing.T) {
+	checks := 0
+	a := newAPI(t.TempDir(), ports.Instance{Diagnose: func(context.Context) []domain.Code {
+		checks++
+		if checks == 1 {
+			return nil
+		}
+		return []domain.Code{domain.DecoderMissing, domain.ModelInvalid}
+	}})
+	for i := range 2 {
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, httptest.NewRequest("GET", "/v1/doctor", nil))
+		var problems []domain.Error
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &problems) != nil || problems == nil || a.draining.Load() {
+			t.Fatal("invalid doctor response")
+		}
+		if i == 0 && len(problems) != 0 || i == 1 && (len(problems) != 2 || problems[0] != *domain.Fail(domain.DecoderMissing) || problems[1] != *domain.Fail(domain.ModelInvalid)) {
+			t.Fatal("incorrect problems")
+		}
+	}
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, httptest.NewRequest("GET", "/v1/service/drain", nil))
+	if w.Code != 400 || a.draining.Load() {
+		t.Fatal("GET started drain")
+	}
+}

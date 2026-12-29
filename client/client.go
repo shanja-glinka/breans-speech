@@ -26,60 +26,61 @@ func fail(code domain.Code) *Error {
 	return &Error{string(e.Code), e.Message, e.Action, e.Retryable}
 }
 
-func (c *Client) do(ctx context.Context, method, path string, body io.Reader, headers http.Header, dst any) (http.Header, error) {
+func (c *Client) do(ctx context.Context, method, path string, body io.Reader, contentType string, dst any) error {
 	req, err := http.NewRequestWithContext(ctx, method, "http://localhost/v1/"+path, body)
 	if err != nil {
-		return nil, fail(domain.RequestInvalid)
+		return fail(domain.RequestInvalid)
 	}
-	if headers != nil {
-		req.Header = headers
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fail(domain.Cancelled)
+			return fail(domain.Cancelled)
 		}
-		return nil, fail(domain.ServiceUnavailable)
+		return fail(domain.ServiceUnavailable)
 	}
 	defer resp.Body.Close()
 	dec := json.NewDecoder(io.LimitReader(resp.Body, domain.MaxResultBytes+1))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var problem Error
 		if dec.Decode(&problem) != nil || problem.Code == "" {
-			return nil, fail(domain.ServiceUnavailable)
+			return fail(domain.ServiceUnavailable)
 		}
-		return resp.Header, &problem
+		return &problem
 	}
 	if dst != nil && dec.Decode(dst) != nil {
-		return nil, fail(domain.ServiceUnavailable)
+		return fail(domain.ServiceUnavailable)
 	}
-	return resp.Header, nil
+	return nil
 }
 
 // Status returns the current service version, queue and model inventory.
 func (c *Client) Status(ctx context.Context) (Status, error) {
-	s, _, err := c.status(ctx, nil)
+	var s Status
+	err := c.do(ctx, "GET", "status", nil, "", &s)
 	return s, err
 }
 
-func (c *Client) status(ctx context.Context, h http.Header) (Status, http.Header, error) {
+// Drain stops admission while existing subscriptions remain available for delivery.
+func (c *Client) Drain(ctx context.Context) (Status, error) {
 	var s Status
-	headers, err := c.do(ctx, "GET", "status", nil, h, &s)
-	s.Installing = headers.Get("Breans-Installing")
-	return s, headers, err
+	err := c.do(ctx, "POST", "service/drain", nil, "", &s)
+	return s, err
 }
 
 // Settings returns the effective values and their sources.
 func (c *Client) Settings(ctx context.Context) ([]Setting, error) {
 	var values []Setting
-	_, err := c.do(ctx, "GET", "settings", nil, nil, &values)
+	err := c.do(ctx, "GET", "settings", nil, "", &values)
 	return values, err
 }
 
 // Models lists variants visible to transcription requests.
 func (c *Client) Models(ctx context.Context) ([]Model, error) {
 	var models []Model
-	_, err := c.do(ctx, "GET", "models", nil, nil, &models)
+	err := c.do(ctx, "GET", "models", nil, "", &models)
 	return models, err
 }
 
@@ -99,7 +100,7 @@ func (c *Client) pack(ctx context.Context, method, model, variant string) error 
 	if !validPart(model) || !validPart(variant) {
 		return fail(domain.RequestInvalid)
 	}
-	_, err := c.do(ctx, method, "models/"+url.PathEscape(model)+"/"+url.PathEscape(variant), nil, nil, nil)
+	err := c.do(ctx, method, "models/"+url.PathEscape(model)+"/"+url.PathEscape(variant), nil, "", nil)
 	return err
 }
 
@@ -126,8 +127,7 @@ func (c *Client) Submit(ctx context.Context, audio io.Reader, o Request) (Job, e
 		return j, fail(domain.RequestInvalid)
 	}
 	body := io.MultiReader(bytes.NewReader(buf.Bytes()[:split]), audio, bytes.NewReader(buf.Bytes()[split:]))
-	headers := http.Header{"Content-Type": {writer.FormDataContentType()}}
-	_, err = c.do(ctx, "POST", "jobs", body, headers, &j)
+	err = c.do(ctx, "POST", "jobs", body, writer.FormDataContentType(), &j)
 	return j, err
 }
 
@@ -137,7 +137,7 @@ func (c *Client) Job(ctx context.Context, id string, wait time.Duration) (Job, e
 	if !validPart(id) || wait < 0 || wait > domain.PollMax {
 		return j, fail(domain.RequestInvalid)
 	}
-	_, err := c.do(ctx, "GET", "jobs/"+url.PathEscape(id)+"?wait_ms="+strconv.FormatInt(wait.Milliseconds(), 10), nil, nil, &j)
+	err := c.do(ctx, "GET", "jobs/"+url.PathEscape(id)+"?wait_ms="+strconv.FormatInt(wait.Milliseconds(), 10), nil, "", &j)
 	return j, err
 }
 
@@ -146,7 +146,7 @@ func (c *Client) Cancel(ctx context.Context, id string) error {
 	if !validPart(id) {
 		return fail(domain.RequestInvalid)
 	}
-	_, err := c.do(ctx, "DELETE", "jobs/"+url.PathEscape(id), nil, nil, nil)
+	err := c.do(ctx, "DELETE", "jobs/"+url.PathEscape(id), nil, "", nil)
 	return err
 }
 
@@ -155,7 +155,7 @@ func (c *Client) Confirm(ctx context.Context, id string) error {
 	if !validPart(id) {
 		return fail(domain.RequestInvalid)
 	}
-	_, err := c.do(ctx, "POST", "jobs/"+url.PathEscape(id)+"/confirm", nil, nil, nil)
+	err := c.do(ctx, "POST", "jobs/"+url.PathEscape(id)+"/confirm", nil, "", nil)
 	return err
 }
 
@@ -192,10 +192,11 @@ func (c *Client) Transcribe(ctx context.Context, audio io.Reader, o Request, pro
 
 // Doctor asks the service to check its configured workers and decoder.
 func (c *Client) Doctor(ctx context.Context) (Status, []Error, error) {
-	s, h, err := c.status(ctx, http.Header{"Breans-Doctor": {"1"}})
-	problems := []Error{}
-	for _, code := range h.Values("Breans-Problem") {
-		problems = append(problems, *fail(domain.Code(code)))
+	s, err := c.Status(ctx)
+	if err != nil {
+		return s, nil, err
 	}
+	var problems []Error
+	err = c.do(ctx, "GET", "doctor", nil, "", &problems)
 	return s, problems, err
 }

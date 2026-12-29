@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"crypto/sha256"
 	"github.com/shanja-glinka/breans-speech/internal/app"
 	"github.com/shanja-glinka/breans-speech/internal/domain"
 	"time"
@@ -19,12 +20,13 @@ type Setting struct {
 
 // Instance binds one service lifetime to its local settings and health checks.
 type Instance struct {
-	Service  *app.Service
-	Options  domain.Options
-	Settings []Setting
-	Pending  func() bool
-	Diagnose func(context.Context) []domain.Code
-	Close    func()
+	Service      *app.Service
+	Options      domain.Options
+	Settings     []Setting
+	Pending      func() (int, error)
+	ConfigDigest [sha256.Size]byte
+	Diagnose     func(context.Context) []domain.Code
+	Close        func()
 }
 
 // ServeConfig holds trusted process options. TCP requires a literal loopback address.

@@ -75,15 +75,16 @@ type Limit struct {
 	Source     string  `json:"source"`
 }
 
-// Status reports readiness and installed variants. Installing comes from
-// the Breans-Installing response header while an upgrade is in progress.
+// Status reports service lifetime, effective limits and model availability.
 type Status struct {
-	Version    string           `json:"version"`
-	Ready      bool             `json:"ready"`
-	Queue      int              `json:"queue"`
-	Limits     map[string]Limit `json:"limits"`
-	Models     []Model          `json:"models"`
-	Installing string           `json:"-"`
+	Version        string           `json:"version"`
+	Ready          bool             `json:"ready"`
+	Queue          int              `json:"queue"`
+	Limits         map[string]Limit `json:"limits"`
+	Models         []Model          `json:"models"`
+	Installing     string           `json:"installing,omitempty"`
+	Draining       bool             `json:"draining"`
+	PendingResults int              `json:"pending_results"`
 }
 
 // Model describes one transcription pack.

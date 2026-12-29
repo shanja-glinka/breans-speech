@@ -30,6 +30,8 @@ type route struct {
 
 var routes = []route{
 	{"GET /v1/status", (*api).status},
+	{"GET /v1/doctor", (*api).doctor},
+	{"POST /v1/service/drain", (*api).drain},
 	{"POST /v1/audio/transcriptions", (*api).transcribe},
 	{"POST /v1/jobs", (*api).submit},
 	{"GET /v1/jobs/{id}", (*api).job},
@@ -68,7 +70,8 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		problem(w, domain.Fail(domain.RequestInvalid))
 		return
 	}
-	if a.draining.Load() && (upload || r.Method == "PUT") {
+	// Keep recovery available without accepting changes under an obsolete policy.
+	if a.draining.Load() && (upload || r.Method == "PUT" || pattern == "DELETE /v1/models/{id}/{variant}" || pattern == "GET /v1/settings") {
 		problem(w, domain.Fail(domain.ServiceUnavailable))
 		return
 	}
@@ -77,7 +80,9 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func statusCode(code domain.Code) int {
 	switch code {
-	case domain.PolicyDenied, domain.PathNotAllowed:
+	case domain.VersionConflict:
+		return http.StatusConflict
+	case domain.HomeUnsafe, domain.PolicyDenied, domain.PathNotAllowed:
 		return http.StatusForbidden
 	case domain.JobNotFound, domain.FileNotFound, domain.ModelUnknown:
 		return http.StatusNotFound
@@ -87,7 +92,7 @@ func statusCode(code domain.Code) int {
 		return http.StatusUnprocessableEntity
 	case domain.DiskFull:
 		return http.StatusInsufficientStorage
-	case domain.EngineFailed, domain.PackCorrupt:
+	case domain.ModelInvalid, domain.EngineFailed, domain.PackCorrupt:
 		return http.StatusInternalServerError
 	case domain.DownloadFailed:
 		return http.StatusBadGateway
@@ -131,31 +136,39 @@ func respond(w http.ResponseWriter, status int, v any) bool {
 }
 
 func (a *api) status(w http.ResponseWriter, r *http.Request) error {
+	return a.snapshot(w, r, http.StatusOK)
+}
+
+func (a *api) drain(w http.ResponseWriter, r *http.Request) error {
+	a.draining.Store(true)
+	a.instance.Service.StopUpgrades()
+	return a.snapshot(w, r, http.StatusAccepted)
+}
+
+func (a *api) snapshot(w http.ResponseWriter, r *http.Request, code int) error {
 	status, err := a.instance.Service.Status(r.Context())
 	if err != nil {
 		return err
 	}
-	// Do not lock a returning client out of retrieving a retained result.
-	// Replacement can be requested on the next connection after confirmation.
-	if a.instance.Pending() {
-		w.Header().Set("Breans-Pending", "1")
+	status.PendingResults, err = a.instance.Pending()
+	if err != nil {
+		return err
 	}
-	if r.Header.Get("Breans-Drain") == "1" && w.Header().Get("Breans-Pending") == "" {
-		a.draining.Store(true)
-	}
-	if a.draining.Load() {
-		w.Header().Set("Breans-Draining", "1")
+	status.Draining = a.draining.Load()
+	if status.Draining {
+		status.Ready = false
 		w.Header().Set("Connection", "close")
 	}
-	if status.Installing != "" {
-		w.Header().Set("Breans-Installing", status.Installing)
+	respond(w, code, status)
+	return nil
+}
+
+func (a *api) doctor(w http.ResponseWriter, r *http.Request) error {
+	problems := []domain.Error{}
+	for _, code := range a.instance.Diagnose(r.Context()) {
+		problems = append(problems, *domain.Fail(code))
 	}
-	if r.Header.Get("Breans-Doctor") == "1" {
-		for _, code := range a.instance.Diagnose(r.Context()) {
-			w.Header().Add("Breans-Problem", string(code))
-		}
-	}
-	respond(w, http.StatusOK, status)
+	respond(w, http.StatusOK, problems)
 	return nil
 }
 

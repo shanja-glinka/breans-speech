@@ -1,0 +1,64 @@
+{
+ "name": "tinyasr-en-ru-uk",
+ "engine": {
+  "name": "tinyasr",
+  "version": "10"
+ },
+ "languages": [
+  "ru",
+  "en"
+ ],
+ "date": "2026-12-29",
+ "machine": "Darwin arm64",
+ "real_time_factor": 0.022,
+ "peak_resident_mb": 390,
+ "sets": {
+  "fleurs-ru": {
+   "recordings": 157,
+   "words": 2984,
+   "errors": 156,
+   "empty": 0,
+   "wrong_language": 0,
+   "wer": 5.2
+  },
+  "fleurs-en": {
+   "recordings": 164,
+   "words": 3466,
+   "errors": 257,
+   "empty": 0,
+   "wrong_language": 0,
+   "wer": 7.4
+  },
+  "ru-babble-10db": {
+   "recordings": 97,
+   "words": 1837,
+   "errors": 162,
+   "empty": 0,
+   "wrong_language": 0,
+   "wer": 8.8
+  },
+  "podlodka-ru": {
+   "recordings": 73,
+   "words": 3839,
+   "errors": 319,
+   "empty": 0,
+   "wrong_language": 0,
+   "wer": 8.3
+  },
+  "long-5min-ru": {
+   "recordings": 7,
+   "words": 4681,
+   "errors": 404,
+   "empty": 0,
+   "wrong_language": 0,
+   "wer": 8.6
+  },
+  "no-speech": {
+   "recordings": 18,
+   "words": 0,
+   "errors": 0,
+   "empty": 18,
+   "wrong_language": 0
+  }
+ }
+}

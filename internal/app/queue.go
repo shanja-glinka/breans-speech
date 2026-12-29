@@ -111,6 +111,15 @@ func (s *Service) Transcribe(ctx context.Context, input *os.File, o domain.Optio
 	if input == nil {
 		return "", domain.Fail(domain.AudioUnreadable)
 	}
+	return s.submit(ctx, input, o, true)
+}
+
+// Submit ties admission to the upload, then keeps the subscription across polls.
+func (s *Service) Submit(ctx context.Context, input *os.File, o domain.Options) (string, error) {
+	return s.submit(ctx, input, o, false)
+}
+
+func (s *Service) submit(ctx context.Context, input *os.File, o domain.Options, attached bool) (string, error) {
 	owned := true
 	defer func() {
 		if owned {
@@ -155,7 +164,10 @@ func (s *Service) Transcribe(ctx context.Context, input *os.File, o domain.Optio
 	rand.Read(token[:])
 	id := hex.EncodeToString(token[:])
 	sub := &subscription{work: f, done: make(chan struct{})}
-	sub.detach = context.AfterFunc(ctx, func() { s.Leave(id) })
+	sub.detach = func() bool { return false }
+	if attached {
+		sub.detach = context.AfterFunc(ctx, func() { s.Leave(id) })
+	}
 	q.subscribers[id], f.subscribers[id] = sub, sub
 	s.startLocked()
 	return id, nil
@@ -356,6 +368,7 @@ func (s *Service) Close() {
 		s.Leave(id)
 	}
 	q.idle.Wait()
+	s.upgrades.close()
 }
 
 // A single timer covers both recovered jobs and new completions. A lookup

@@ -30,8 +30,16 @@ struct Header {
 
 impl Header {
     fn validate(mut self, desc: &Description, model: &Model) -> Result<Request, Failure> {
-        if self.kind != "transcribe"
-            || self.id.is_empty()
+        let identify = match self.kind.as_str() {
+            "identify"
+                if desc.identify && self.vocabulary.is_empty() && self.settings.is_empty() =>
+            {
+                true
+            }
+            "transcribe" if !model.languages.is_empty() => false,
+            _ => return Err(Failure::RequestInvalid),
+        };
+        if self.id.is_empty()
             || self.samples == 0
             || self.samples > (MAX_SECONDS * SAMPLE_RATE) as u64
             || self.languages.len() > MAX_LANGUAGES
@@ -46,22 +54,28 @@ impl Header {
             return Err(Failure::RequestInvalid);
         }
 
-        for s in desc.settings {
+        let settings = if identify { &[][..] } else { desc.settings };
+        for s in settings {
             let value = self.settings.entry(s.name.into()).or_insert(s.default);
             if !(s.min..=s.max).contains(value) {
                 return Err(Failure::RequestInvalid);
             }
         }
-        if self.settings.len() != desc.settings.len() {
+        if self.settings.len() != settings.len() {
             return Err(Failure::RequestInvalid);
         }
 
+        let supported = if identify {
+            &model.detector_languages
+        } else {
+            &model.languages
+        };
         let mut languages = Vec::new();
         if self.languages.is_empty() {
-            languages.clone_from(&model.languages);
+            languages.clone_from(supported);
         } else {
             for code in self.languages {
-                if model.languages.contains(&code) && !languages.contains(&code) {
+                if supported.contains(&code) && !languages.contains(&code) {
                     languages.push(code);
                 }
             }
@@ -70,6 +84,7 @@ impl Header {
             return Err(Failure::LanguageUnsupported);
         }
         Ok(Request {
+            identify,
             languages,
             vocabulary: self.vocabulary,
             settings: self.settings,
@@ -161,7 +176,18 @@ pub(super) fn serve<E: Engine>(
         };
         let mut audio = Audio::new(input, (bytes / 2) as usize);
         let mut sink = Sink::new(output, &request, desc.detection, audio.seconds());
-        let result = engine.transcribe(&request, &mut audio, &mut sink);
+        let result = if request.identify {
+            engine
+                .identify(&request, &mut audio)
+                .and_then(|prediction| {
+                    if let Some((code, confidence)) = prediction {
+                        sink.language(&code, confidence)?;
+                    }
+                    Ok(())
+                })
+        } else {
+            engine.transcribe(&request, &mut audio, &mut sink)
+        };
         audio.finish(result.is_ok())?;
         match result {
             Ok(()) => sink.done()?,

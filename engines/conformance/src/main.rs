@@ -6,7 +6,7 @@ mod process;
 mod protocol;
 
 use process::{Pipes, run};
-use protocol::{error, header, ready, transcribe};
+use protocol::{Mode, error, exchange, header, ready};
 use serde_json::Value;
 use std::process::{Command, ExitCode};
 use std::time::Instant;
@@ -25,6 +25,12 @@ const USAGE: &str = "Usage: conformance WORKER --asset NAME=PATH ... [--language
 
 fn ensure(valid: bool, reason: &'static str) -> Check {
     if valid { Ok(()) } else { Err(reason) }
+}
+
+enum Assets<'a> {
+    Original,
+    Omit,
+    Damaged(&'a str, &'a std::path::Path),
 }
 
 struct Config {
@@ -64,7 +70,7 @@ impl Config {
         Ok(cfg)
     }
 
-    fn command(&self, cap: u32, damaged: Option<&std::path::Path>) -> Command {
+    fn command(&self, cap: u32, assets: Assets<'_>) -> Command {
         let mut command = Command::new(&self.worker);
         command.args([
             "run",
@@ -78,11 +84,16 @@ impl Config {
             &cap.to_string(),
         ]);
         for asset in &self.assets {
-            command.arg("--asset");
-            if let Some(path) = damaged
+            if matches!(assets, Assets::Omit | Assets::Damaged("lid=", _))
                 && asset.starts_with("model=")
             {
-                let mut value = std::ffi::OsString::from("model=");
+                continue;
+            }
+            command.arg("--asset");
+            if let Assets::Damaged(role, path) = assets
+                && asset.starts_with(role)
+            {
+                let mut value = std::ffi::OsString::from(role);
                 value.push(path);
                 command.arg(value);
             } else {
@@ -97,7 +108,7 @@ impl Config {
         expected: Option<i32>,
         test: impl FnOnce(&mut Pipes, &Value, &str) -> Check<T>,
     ) -> Check<T> {
-        run(self.command(CAP_MB, None), expected, |pipes| {
+        run(self.command(CAP_MB, Assets::Original), expected, |pipes| {
             let v = pipes.receive()?;
             ready(&v, true)?;
             let languages = v["languages"].as_array().ok_or("missing languages")?;
@@ -113,27 +124,128 @@ impl Config {
         })
     }
 
-    fn detect(&self) -> Check<String> {
+    fn detect(&self, pcm: &[u8]) -> Check<String> {
         self.loaded(Some(0), |pipes, v, fixed| {
             let supported = v["capabilities"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|s| s == "language_detection");
-            let mut allowed = vec![fixed];
-            for item in v["languages"].as_array().unwrap() {
-                if item != fixed {
-                    allowed.push(item.as_str().unwrap());
-                }
+            let mut allowed: Vec<_> = v["languages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|code| code.as_str().unwrap())
+                .collect();
+            // The first choice must disagree with at least one bilingual fixture.
+            allowed.sort_by_key(|code| *code != "ru");
+            if supported && allowed.len() > 1 {
+                exchange(pipes, "multi", pcm, &allowed, Mode::Detect, true)?;
+                return Ok("language event checked".into());
             }
-            let detect = supported && allowed.len() > 1;
-            transcribe(pipes, "multi", &self.recordings[0], &allowed, detect, true)?;
-            Ok(if detect {
-                "language event checked"
-            } else {
-                "detection unavailable, checked preferred language"
+            let single = exchange(pipes, "single", pcm, &[fixed], Mode::Transcribe, true)?;
+            let multi = exchange(pipes, "multi", pcm, &allowed, Mode::Transcribe, true)?;
+            ensure(single.text == multi.text, "hint changed the transcript")?;
+            ensure(
+                multi.language.as_deref() == Some(fixed),
+                "wrong script choice",
+            )?;
+            Ok("fixed and multi-language text matched".into())
+        })
+    }
+
+    fn supports_identify(ready: &Value) -> Check<bool> {
+        let advertised = ready["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "identify");
+        if ready["engine"]["name"] == "tinyasr" {
+            ensure(advertised, "missing identify capability")?;
+        }
+        Ok(advertised)
+    }
+
+    fn identify(&self) -> Check<String> {
+        let fixed = self.loaded(Some(0), |pipes, ready, fixed| {
+            if !Self::supports_identify(ready)? {
+                let mut h = header("unsupported", 2, &[]);
+                h["type"] = "identify".into();
+                pipes.send(&h, b"{}\n\n")?;
+                error(&pipes.receive()?, Some("unsupported"), "request_invalid")?;
+                return Ok(None);
             }
-            .into())
+            exchange(
+                pipes,
+                "fixed",
+                &self.recordings[0],
+                &[fixed],
+                Mode::Identify,
+                true,
+            )?;
+            exchange(
+                pipes,
+                "again",
+                &vec![0; RATE * 2],
+                &[fixed],
+                Mode::Transcribe,
+                false,
+            )?;
+            Ok(Some(fixed.to_owned()))
+        })?;
+        let Some(fixed) = fixed else {
+            return Ok("unsupported request refused".into());
+        };
+        self.detector(&fixed)
+    }
+
+    fn detector(&self, fixed: &str) -> Check<String> {
+        // Exercise the standalone detector at its catalogue budget.
+        const DETECTOR_MB: u32 = 60;
+        run(self.command(DETECTOR_MB, Assets::Omit), Some(0), |pipes| {
+            let v = pipes.receive()?;
+            ready(&v, true)?;
+            let languages = v["languages"].as_array().unwrap();
+            ensure(
+                v["capabilities"] == serde_json::json!(["identify"])
+                    && v["settings"] == serde_json::json!([])
+                    && languages.iter().any(|s| s == fixed)
+                    && languages.iter().any(|s| s == "fr"),
+                "bad detector-only handshake",
+            )?;
+            pipes.send(&header("asr", 2, &[]), b"{}\n\n")?;
+            error(&pipes.receive()?, Some("asr"), "request_invalid")?;
+            exchange(
+                pipes,
+                "silence",
+                &vec![0; RATE * 4],
+                &[],
+                Mode::Identify,
+                false,
+            )?;
+            exchange(pipes, "noise", &noise(), &[], Mode::Identify, false)?;
+            let mut long = vec![0; 31 * RATE * 2];
+            long.extend(
+                self.recordings[0]
+                    .iter()
+                    .copied()
+                    .cycle()
+                    .take(FIVE_MINUTES * 2 - long.len()),
+            );
+            let response = exchange(pipes, "auto", &long, &[], Mode::Identify, true)?;
+            ensure(
+                response.language.as_deref() == Some(fixed),
+                "wrong detected language",
+            )?;
+            exchange(
+                pipes,
+                "restricted",
+                &self.recordings[0],
+                &["fr"],
+                Mode::Identify,
+                true,
+            )?;
+            Ok(format!("with and without ASR, {}", pipes.peak()?))
         })
     }
 
@@ -141,7 +253,7 @@ impl Config {
         let started = Instant::now();
         self.loaded(Some(0), |pipes, _, fixed| {
             let timer = Instant::now();
-            transcribe(pipes, "speech", pcm, &[fixed], false, true)?;
+            exchange(pipes, "speech", pcm, &[fixed], Mode::Transcribe, true)?;
             let time = timer.elapsed().as_secs_f64();
             let cold = started.elapsed().as_secs_f64();
             Ok(format!(
@@ -164,16 +276,23 @@ impl Config {
                 Some("unsupported"),
                 "language_unsupported",
             )?;
-            transcribe(pipes, "after", &vec![0; 2 * RATE], &[fixed], false, false)?;
+            exchange(
+                pipes,
+                "after",
+                &vec![0; 2 * RATE],
+                &[fixed],
+                Mode::Transcribe,
+                false,
+            )?;
             Ok("recovered after two refusals".into())
         })
     }
 
-    fn damaged(&self) -> Check<String> {
+    fn damaged(&self, role: &str) -> Check<String> {
         let path = self
             .assets
             .iter()
-            .find_map(|s| s.strip_prefix("model="))
+            .find_map(|s| s.strip_prefix(role))
             .ok_or(USAGE)?;
         // Preserve the model magic so a parser checking only the signature fails the test.
         let mut magic = [0; 4];
@@ -191,10 +310,14 @@ impl Config {
             .write_all(&magic)
             .map_err(|_| "cannot write damaged fixture")
             .and_then(|_| {
-                run(self.command(CAP_MB, Some(&temp)), Some(1), |pipes| {
-                    error(&pipes.receive()?, None, "model_invalid")?;
-                    Ok("truncated after signature".into())
-                })
+                run(
+                    self.command(CAP_MB, Assets::Damaged(role, &temp)),
+                    Some(1),
+                    |pipes| {
+                        error(&pipes.receive()?, None, "model_invalid")?;
+                        Ok("truncated after signature".into())
+                    },
+                )
             });
         fs::remove_file(temp).map_err(|_| "cannot remove damaged fixture")?;
         result
@@ -215,7 +338,9 @@ impl Config {
         row(
             "Description",
             run(desc, Some(0), |pipes| {
-                ready(&pipes.receive()?, false)?;
+                let v = pipes.receive()?;
+                ready(&v, false)?;
+                Self::supports_identify(&v)?;
                 Ok(String::new())
             }),
         );
@@ -228,24 +353,39 @@ impl Config {
         row(
             "Silence then noise",
             self.loaded(Some(0), |pipes, _, fixed| {
-                transcribe(pipes, "silence", &vec![0; RATE * 6], &[fixed], false, false)?;
-                transcribe(pipes, "noise", &noise(), &[fixed], false, false)?;
+                exchange(
+                    pipes,
+                    "silence",
+                    &vec![0; RATE * 6],
+                    &[fixed],
+                    Mode::Transcribe,
+                    false,
+                )?;
+                exchange(pipes, "noise", &noise(), &[fixed], Mode::Transcribe, false)?;
                 Ok("two requests, no segments".into())
             }),
         );
         for pcm in &self.recordings {
             let seconds = pcm.len() as f64 / (2 * RATE) as f64;
             row(&format!("Fixed speech {seconds:.3} s"), self.benchmark(pcm));
+            row("Language choice", self.detect(pcm));
         }
-        row("Language choice", self.detect());
+        row("Identify", self.identify());
         row("Length and framing", self.refusal());
-        row("Damaged model", self.damaged());
+        row("Damaged model", self.damaged("model="));
+        if self.assets.iter().any(|a| a.starts_with("lid=")) {
+            row("Damaged detector", self.damaged("lid="));
+        }
         row(
             "Memory cap",
-            run(self.command(TINY_CAP_MB, None), Some(99), |pipes| {
-                error(&pipes.receive()?, None, "memory_limit")?;
-                Ok("exit 99".into())
-            }),
+            run(
+                self.command(TINY_CAP_MB, Assets::Original),
+                Some(99),
+                |pipes| {
+                    error(&pipes.receive()?, None, "memory_limit")?;
+                    Ok("exit 99".into())
+                },
+            ),
         );
         row(
             "Early EOF",

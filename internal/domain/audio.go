@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"io"
+	"time"
+)
 
 // SampleRate is the mono PCM rate required by worker protocol v1.
 const SampleRate = 16000
@@ -24,7 +27,13 @@ func (l DurationLimit) Apply(total time.Duration) (time.Duration, bool) {
 
 // Recording holds only the permitted PCM and any independently known duration.
 type Recording struct {
-	PCM             []int16
+	PCM interface {
+		io.ReaderAt
+		io.Closer
+	}
+	Samples         int
+	Signal          bool
+	FirstSignal     int
 	DurationSeconds *float64
 	Truncated       bool
 }
@@ -60,7 +69,9 @@ type Run struct {
 
 // Piece holds one window of protocol input.
 type Piece struct {
-	PCM                   []int16
+	PCM                   io.Reader
+	Samples               int
+	Identify              bool
 	Languages, Vocabulary []string
 	Progress              func(float64)
 }

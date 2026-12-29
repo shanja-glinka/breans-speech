@@ -10,6 +10,19 @@ use transcribe_cpp::{
     Backend, Feature, Model as Gguf, ModelOptions, Role, RunOptions, Session, SessionOptions,
     TimestampKind, Transcript, VadOptions, VadSession, VadSessionOptions,
 };
+mod language;
+
+fn check_cpu() -> Result<(), Failure> {
+    #[cfg(target_arch = "x86_64")]
+    if !(is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("f16c")
+        && is_x86_feature_detected!("sse4.2"))
+    {
+        return Err(Failure::UnsupportedCpu);
+    }
+    Ok(())
+}
 
 struct Native {
     asr: Session,
@@ -29,16 +42,19 @@ impl Engine for Native {
     fn describe() -> Description {
         Description {
             name: "transcribe-cpp",
-            version: transcribe_cpp::version(),
+            version: transcribe_cpp::compiled_version(),
             assets: &["model", "vad"],
             settings: &[],
             detection: false,
+            identify: false,
             vocabulary: false,
             metal: cfg!(target_os = "macos"),
         }
     }
 
     fn load(options: &Options) -> Result<(Self, Model), Failure> {
+        check_cpu()?;
+        transcribe_cpp::disable_logging();
         let backend = match options.device {
             Device::Cpu => Backend::Cpu,
             Device::Metal => Backend::Metal,
@@ -77,6 +93,7 @@ impl Engine for Native {
         }
         let info = Model {
             languages: caps.languages,
+            detector_languages: Vec::new(),
             vocabulary: model.supports(Feature::Vocabulary),
         };
         let vad = vad
@@ -107,9 +124,9 @@ impl Engine for Native {
             return Ok(());
         }
 
-        // GigaAM conditions on a hint and cannot report a detection score.
+        // A hint conditions the decoder even if another language is allowed.
         let options = RunOptions {
-            language: Some(request.languages[0].clone()),
+            language: (request.languages.len() == 1).then(|| request.languages[0].clone()),
             vocabulary: request.vocabulary.clone(),
             timestamps: TimestampKind::Segment,
             ..Default::default()
@@ -120,6 +137,9 @@ impl Engine for Native {
             .map_err(|_| Failure::EngineFailed)?;
         if self.asr.was_aborted() || self.asr.was_truncated() {
             return Err(Failure::EngineFailed);
+        }
+        if request.languages.len() > 1 {
+            sink.transcript_language(language::language(&request.languages, &result))?;
         }
         emit(&result, audio.seconds(), |start, end, text| {
             sink.segment(start, end, text)
@@ -155,7 +175,6 @@ fn emit(
 }
 
 fn main() -> std::process::ExitCode {
-    transcribe_cpp::disable_logging();
     breans_worker::run::<Native>()
 }
 

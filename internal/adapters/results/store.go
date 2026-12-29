@@ -108,6 +108,14 @@ func (s *Store) Fetch(id string) (domain.Job, error) {
 		(j.State != domain.Succeeded && j.State != domain.Failed && j.State != domain.JobCancelled) {
 		return domain.Job{}, domain.Fail(domain.JobNotFound)
 	}
+	if j.Transcript != nil {
+		if !j.Transcript.Speech {
+			j.Transcript.Reason = "no_speech"
+		}
+		if j.Transcript.Truncated {
+			j.Transcript.LimitSource = j.Transcript.Limit.Source
+		}
+	}
 	if j.Error != nil {
 		j.Error = domain.Fail(j.Error.Code)
 	}
@@ -168,4 +176,19 @@ func (s *Store) Sweep(now time.Time) (time.Time, error) {
 		}
 	}
 	return next, nil
+}
+
+// Pending conservatively keeps the instance alive on a directory read error.
+// The application timer removes expired results independently of clients.
+func (s *Store) Pending() bool {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		if valid(entry.Name()) {
+			return true
+		}
+	}
+	return false
 }

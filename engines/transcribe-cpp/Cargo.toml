@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 breans-worker.workspace = true
+unicode-script = "0.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"] }

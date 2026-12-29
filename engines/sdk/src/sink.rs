@@ -96,30 +96,46 @@ impl Output {
     }
 
     pub(super) fn ready(&self, desc: &Description, model: Option<&Model>) -> Result<(), Failure> {
-        let mut capabilities = vec!["punctuation", "timestamps"];
-        if desc.detection {
-            capabilities.push("language_detection");
+        let mut capabilities = Vec::new();
+        let mut settings = Vec::new();
+        if model.is_none_or(|m| !m.languages.is_empty()) {
+            capabilities.extend(["punctuation", "timestamps"]);
+            if desc.detection {
+                capabilities.push("language_detection");
+            }
+            if model.map_or(desc.vocabulary, |m| m.vocabulary) {
+                capabilities.push("vocabulary");
+            }
+            settings.extend(desc.settings.iter().map(|s| s.name));
         }
-        if model.map_or(desc.vocabulary, |m| m.vocabulary) {
-            capabilities.push("vocabulary");
+        if desc.identify {
+            capabilities.push("identify");
         }
-        let settings: Vec<_> = desc.settings.iter().map(|s| s.name).collect();
         let mut ready = json!({
             "type":"ready", "protocol":1,
             "engine":{"name":desc.name, "version":desc.version},
             "capabilities":capabilities, "max_seconds":MAX_SECONDS, "settings":settings
         });
         if let Some(model) = model {
-            if model.languages.is_empty()
-                || model.languages.iter().enumerate().any(|(i, l)| {
-                    l.is_empty()
-                        || !l.bytes().all(|c| c.is_ascii_lowercase())
-                        || model.languages[..i].contains(l)
-                })
+            if desc.identify == model.detector_languages.is_empty()
+                || (model.languages.is_empty() && !desc.identify)
             {
                 return Err(Failure::ModelInvalid);
             }
-            ready["languages"] = json!(model.languages);
+            for codes in [&model.languages, &model.detector_languages] {
+                if codes.iter().enumerate().any(|(i, l)| {
+                    l.is_empty()
+                        || !l.bytes().all(|c| c.is_ascii_lowercase())
+                        || codes[..i].contains(l)
+                }) {
+                    return Err(Failure::ModelInvalid);
+                }
+            }
+            ready["languages"] = if model.languages.is_empty() {
+                json!(model.detector_languages)
+            } else {
+                json!(model.languages)
+            };
         }
         let mut state = self.lock();
         state.write(ready)?;
@@ -171,6 +187,7 @@ pub struct Sink<'a> {
     output: &'a Output,
     allowed: &'a [String],
     detection: bool,
+    identify: bool,
     detected: Option<String>,
     duration: f64,
     last_end: Option<f64>,
@@ -188,6 +205,7 @@ impl<'a> Sink<'a> {
             output,
             allowed: &request.languages,
             detection,
+            identify: request.identify,
             detected: None,
             duration,
             last_end: None,
@@ -207,8 +225,7 @@ impl<'a> Sink<'a> {
     /// language reports a detection once, before the first segment.
     pub fn language(&mut self, code: &str, confidence: f32) -> Result<(), Failure> {
         self.check(
-            self.detection
-                && self.allowed.len() > 1
+            (self.identify || (self.detection && self.allowed.len() > 1))
                 && self.detected.is_none()
                 && self.last_end.is_none()
                 && self.allowed.iter().any(|s| s == code)
@@ -222,10 +239,23 @@ impl<'a> Sink<'a> {
         self.check(sent.is_ok())
     }
 
+    /// transcript_language labels text in done when no acoustic score exists.
+    pub fn transcript_language(&mut self, code: &str) -> Result<(), Failure> {
+        self.check(
+            !self.identify
+                && !self.detection
+                && self.detected.is_none()
+                && self.allowed.iter().any(|s| s == code),
+        )?;
+        self.detected = Some(code.into());
+        Ok(())
+    }
+
     /// segment emits a nonempty piece within the original sample range.
     pub fn segment(&mut self, start: f64, end: f64, text: &str) -> Result<(), Failure> {
         self.check(
-            start >= self.last_end.unwrap_or(0.0)
+            !self.identify
+                && start >= self.last_end.unwrap_or(0.0)
                 && end >= start
                 && end <= self.duration
                 && !text.trim().is_empty()
@@ -254,8 +284,13 @@ impl<'a> Sink<'a> {
             return Err(Failure::EngineFailed);
         }
         let mut state = self.output.lock();
-        state.send(json!({"type":"done","speech":self.last_end.is_some(),
-            "language":self.detected.as_ref().unwrap_or(&self.allowed[0])}))?;
+        let (speech, fallback) = if self.identify {
+            (self.detected.is_some(), "")
+        } else {
+            (self.last_end.is_some(), self.allowed[0].as_str())
+        };
+        state.send(json!({"type":"done","speech":speech,
+            "language":self.detected.as_deref().unwrap_or(fallback)}))?;
         state.active = None;
         Ok(())
     }

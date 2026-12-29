@@ -77,7 +77,12 @@ pub(super) fn parse(
             _ => return Err(()),
         }
     }
-    if !protocol || assets.len() != desc.assets.len() {
+    if !protocol
+        || desc
+            .assets
+            .iter()
+            .any(|&role| !assets.contains_key(role) && !(desc.identify && role == "model"))
+    {
         return Err(());
     }
     Ok(Some(Options {

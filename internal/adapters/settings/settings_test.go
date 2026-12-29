@@ -96,3 +96,21 @@ func TestInvalidFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestDecoderPath(t *testing.T) {
+	home := t.TempDir()
+	put(t, home, "settings", `ffmpeg_path = "/file"`)
+	c := domain.Catalogue{}
+	cfg, err := Load(home, c, nil)
+	if err != nil || cfg.FFmpeg != "/file" {
+		t.Fatal("file path missing", err)
+	}
+	t.Setenv("BREANS_SPEECH_FFMPEG_PATH", "/env")
+	cfg, err = Load(home, c, nil)
+	if err != nil || cfg.FFmpeg != "/env" {
+		t.Fatal("environment lost", err)
+	}
+	if _, err := Load(home, c, map[string]string{"ffmpeg_path": "/request"}); domain.CodeOf(err) != domain.SettingInvalid {
+		t.Fatal("request selected an executable")
+	}
+}

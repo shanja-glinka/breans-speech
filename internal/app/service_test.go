@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -15,26 +16,33 @@ import (
 	"github.com/shanja-glinka/breans-speech/internal/domain"
 )
 
+type fakePCM struct{ *bytes.Reader }
+
+func (fakePCM) Close() error { return nil }
+
 type fake struct {
-	run      func(context.Context, domain.Run, func(int, domain.Recognize) error) error
-	decoded  atomic.Int32
-	installs atomic.Int32
-	silent   bool
+	installed map[domain.Key]bool
+	run       func(context.Context, domain.Run, func(int, domain.Recognize) error) error
+	decoded   atomic.Int32
+	installs  atomic.Int32
+	silent    bool
 }
 
-func (f *fake) Decode(ctx context.Context, _ *os.File, l domain.DurationLimit) (domain.Recording, error) {
+func (f *fake) Decode(ctx context.Context, file *os.File, l domain.DurationLimit) (domain.Recording, error) {
 	f.decoded.Add(1)
-	samples := make([]int16, min(l.Samples(), domain.SampleRate*2))
-	if !f.silent {
-		samples[0] = 1
-	}
-	return domain.Recording{PCM: samples, Truncated: l.Samples() < 2*domain.SampleRate}, nil
+	return domain.Recording{PCM: fakePCM{bytes.NewReader(make([]byte, 4*domain.SampleRate))}, Signal: !f.silent, Samples: min(l.Samples(), domain.SampleRate*2), Truncated: l.Samples() < 2*domain.SampleRate}, nil
 }
 
-func (f *fake) Installed(context.Context) (map[domain.Key]bool, error) { return nil, nil }
+func (f *fake) UpgradeFailure(domain.Key) (time.Time, error)           { return time.Time{}, nil }
+func (f *fake) RecordUpgradeFailure(domain.Key, time.Time) error       { return nil }
+func (f *fake) Check(context.Context) error                            { return nil }
+func (f *fake) Installed(context.Context) (map[domain.Key]bool, error) { return f.installed, nil }
 func (f *fake) Install(context.Context, domain.Key) error              { f.installs.Add(1); return nil }
 func (f *fake) Remove(context.Context, domain.Key) error               { return nil }
 func (f *fake) Run(ctx context.Context, r domain.Run, fn func(int, domain.Recognize) error) error {
+	if r.Key.Model == "language-detector" {
+		return domain.Fail(domain.EngineFailed)
+	}
 	return f.run(ctx, r, fn)
 }
 
@@ -190,6 +198,7 @@ func TestRetryAndLanguageLock(t *testing.T) {
 				return domain.Recognition{Speech: true, Language: "en", Segments: []domain.Segment{{End: 1, Text: "word"}}}, nil
 			})
 		}}
+		f.installed = map[domain.Key]bool{{Model: "gigaam-v4-ru-en", Variant: "q8"}: true, {Model: "gigaam-v4-ru-en", Variant: "q4"}: true}
 		s := service(t, f, 1, nil)
 		j := wait(t, s, submit(t, s, "a", domain.Options{Languages: []string{"ru", "en"}}))
 		if len(runs) != 2 || runs[0].Key.Variant != "q8" || runs[1].Key.Variant != "q4" || runs[0].MemoryMB != 600 || runs[1].MemoryMB != 600 {

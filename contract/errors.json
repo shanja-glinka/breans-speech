@@ -114,6 +114,24 @@
       "message": "The request is malformed.",
       "action": "Compare it with docs/API.md.",
       "retryable": false
+    },
+    {
+      "code": "home_unsafe",
+      "message": "The folder of the speech service belongs to another user or is open to others.",
+      "action": "Make it private: chmod 700 FOLDER",
+      "retryable": false
+    },
+    {
+      "code": "version_conflict",
+      "message": "A newer, incompatible speech service is running.",
+      "action": "Update this program, or stop the service: breans-speech stop",
+      "retryable": false
+    },
+    {
+      "code": "model_invalid",
+      "message": "The model file is damaged or belongs to another version.",
+      "action": "Install it again: breans-speech models remove MODEL, then models install MODEL",
+      "retryable": false
     }
   ]
 }

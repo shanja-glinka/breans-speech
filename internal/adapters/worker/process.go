@@ -5,6 +5,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -47,6 +48,16 @@ func launch(run domain.Run, assets domain.Assets) (*child, error) {
 	if !filepath.IsAbs(assets.Executable) || run.MemoryMB <= 0 || run.MemoryMB > math.MaxInt64/domain.MiB {
 		return nil, domain.Fail(domain.EngineFailed)
 	}
+	// Only the outside RSS reading includes the mapped assets. Keep the
+	// worker's private limit and the kernel limit unchanged.
+	resident := int64(run.MemoryMB) * domain.MiB
+	for _, path := range assets.Files {
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > math.MaxInt64-resident {
+			return nil, domain.Fail(domain.PackCorrupt)
+		}
+		resident += info.Size()
+	}
 	cmd := exec.Command(assets.Executable, arguments(run, assets.Files)...)
 	// Options and vocabulary travel only in the protocol, never in inherited environment variables.
 	cmd.Env = []string{}
@@ -80,7 +91,7 @@ func launch(run domain.Run, assets domain.Assets) (*child, error) {
 			return nil, p.stop(domain.EngineFailed)
 		}
 	}
-	go p.guard(limit)
+	go p.guard(resident)
 	go p.discard(diagnostics)
 	return p, nil
 }

@@ -49,6 +49,13 @@ func TestDependencies(t *testing.T) {
 			layer, _, _ := strings.Cut(dep, "/")
 			target, known := order[layer]
 			shared := dep == "adapters/process" && parts[0] == "adapters" && (parts[1] == "worker" || parts[1] == "decoder")
+			if parts[0] == "adapters" {
+				shared = shared || dep == "adapters/privatefile" && (parts[1] == "decoder" || parts[1] == "httpapi") ||
+					dep == "adapters/instance" && parts[1] == "httpapi"
+				if name == module+"client" && (parts[1] == "cli" || parts[1] == "httpapi" || parts[1] == "mcp") {
+					continue
+				}
+			}
 			if !known || target >= level && !shared {
 				t.Errorf("%s imports %s against dependency direction", rel, name)
 			}

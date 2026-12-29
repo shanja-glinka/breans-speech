@@ -23,10 +23,10 @@ func Load() (domain.Catalogue, error) {
 		if err != nil {
 			return c, err
 		}
-		// The first worker release supplies the optional engine array.
+		// An empty array keeps builds without published engines valid.
 		if entry.Name() == "engines.json" {
-			if err = json.Unmarshal(data, &c.Engines); err != nil {
-				return c, err
+			if err = json.Unmarshal(data, &c.Engines); err != nil || c.Engines == nil {
+				return c, domain.Fail(domain.PackCorrupt)
 			}
 			continue
 		}

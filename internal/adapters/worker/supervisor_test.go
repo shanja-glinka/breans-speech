@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -38,9 +39,11 @@ func TestSupervisor(t *testing.T) {
 		return &fixture{exe: alias}
 	}
 	run := domain.Run{Engine: "transcribe-cpp", Device: "cpu", MemoryMB: 128}
-	piece := domain.Piece{PCM: make([]int16, domain.SampleRate), Languages: []string{"ru"}, Vocabulary: []string{"test"}}
+	piece := domain.Piece{Samples: domain.SampleRate, Languages: []string{"ru"}, Vocabulary: []string{"test"}}
 	once := func(_ int, recognize domain.Recognize) error {
-		_, err := recognize(piece)
+		input := piece
+		input.PCM = bytes.NewReader(make([]byte, 2*input.Samples))
+		_, err := recognize(input)
 		return err
 	}
 	t.Run("reuse and unload", func(t *testing.T) {
@@ -54,6 +57,7 @@ func TestSupervisor(t *testing.T) {
 			for range 2 {
 				var progress float64
 				input := piece
+				input.PCM = bytes.NewReader(make([]byte, 2*input.Samples))
 				input.Progress = func(seconds float64) { progress = seconds }
 				result, err := recognize(input)
 				if err != nil {
@@ -109,14 +113,14 @@ func TestSupervisor(t *testing.T) {
 	t.Run("window deadline survives progress", func(t *testing.T) {
 		s := New(worker(t, "progress"), time.Minute)
 		defer s.Close()
-		if domain.WorkerWindowTimeout(domain.SampleRate) != domain.WorkerResponseTimeout+2*time.Second {
+		if domain.WorkerWindowTimeout(domain.SampleRate) != domain.WorkerResponseTimeout+6*time.Second {
 			t.Fatal("unexpected window budget")
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 2*domain.WorkerResponseTimeout)
 		defer cancel()
 		var reports int
 		err := s.Run(ctx, run, func(_ int, recognize domain.Recognize) error {
-			_, err := recognize(domain.Piece{PCM: []int16{1}, Progress: func(float64) { reports++ }})
+			_, err := recognize(domain.Piece{Samples: 1, PCM: bytes.NewReader([]byte{1, 0}), Progress: func(float64) { reports++ }})
 			return err
 		})
 		if domain.CodeOf(err) != domain.EngineFailed || reports < 2 {
@@ -177,7 +181,7 @@ func TestSupervisor(t *testing.T) {
 			if want == domain.Cancelled {
 				invoke = func(window int, recognize domain.Recognize) error {
 					time.AfterFunc(50*time.Millisecond, cancel)
-					_, err := recognize(domain.Piece{PCM: make([]int16, window*domain.SampleRate)})
+					_, err := recognize(domain.Piece{Samples: window * domain.SampleRate, PCM: bytes.NewReader(make([]byte, 2*window*domain.SampleRate))})
 					return err
 				}
 			}

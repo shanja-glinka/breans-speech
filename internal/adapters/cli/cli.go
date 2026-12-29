@@ -3,12 +3,17 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"golang.org/x/sys/unix"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/shanja-glinka/breans-speech/client"
 	"github.com/shanja-glinka/breans-speech/internal/domain"
 	"github.com/shanja-glinka/breans-speech/internal/ports"
 )
@@ -20,6 +25,8 @@ breans-speech models list
 breans-speech models install MODEL [--variant ID] [--language CODE]
 breans-speech models remove MODEL [--variant ID]
 breans-speech settings explain
+breans-speech serve [--idle-exit DURATION] [--tcp ADDRESS --token-file FILE]
+breans-speech mcp [--allow-dir DIR]... [--wait DURATION]
 breans-speech doctor
 breans-speech version
 
@@ -28,8 +35,15 @@ BREANS_SPEECH_HOME. Development workers require allow_engine_override = true.
 Exit codes are 0 success, 2 usage or settings, 3 input, 4 model or policy,
 5 service or recognition, 130 cancelled.`
 
-// Start builds the configured instance once the request is known.
-type Start func(map[string]string) (ports.Instance, error)
+// Commands wires the client and the two long-lived entry points.
+type Commands struct {
+	Version   string
+	Home      string
+	Catalogue domain.Catalogue
+	Connect   func(context.Context) (*client.Client, error)
+	Serve     func(context.Context, ports.ServeConfig) error
+	MCP       func(context.Context, *client.Client, []string, time.Duration) error
+}
 
 type command struct {
 	name, argument string
@@ -116,30 +130,6 @@ func parse(args []string) (command, error) {
 	return c, nil
 }
 
-// Run keeps diagnostics separate from the machine-readable output.
-func Run(ctx context.Context, args []string, version string, out, diagnostics io.Writer, start Start) int {
-	c, err := parse(args)
-	if err != nil {
-		return c.finish(diagnostics, err)
-	}
-	if c.name == "help" {
-		_, err := fmt.Fprintln(out, usage)
-		return c.finish(diagnostics, err)
-	}
-	if c.name == "version" {
-		return c.finish(diagnostics, c.write(out, map[string]string{"version": version}, version))
-	}
-	instance, err := start(c.request)
-	if err != nil {
-		return c.finish(diagnostics, err)
-	}
-	defer instance.Close()
-	if c.name == "transcribe" {
-		return c.transcribe(ctx, instance, out, diagnostics)
-	}
-	return c.finish(diagnostics, c.execute(ctx, instance, out))
-}
-
 func (c command) report(diag io.Writer, problem *domain.Error) error {
 	if c.json {
 		return json.NewEncoder(diag).Encode(problem)
@@ -156,7 +146,12 @@ func (c command) finish(diag io.Writer, err error) int {
 	if err == nil {
 		return 0
 	}
-	problem := domain.Fail(domain.CodeOf(err))
+	code := domain.CodeOf(err)
+	var apiErr *client.Error
+	if errors.As(err, &apiErr) {
+		code = domain.Code(apiErr.Code)
+	}
+	problem := domain.Fail(code)
 	if c.report(diag, problem) != nil {
 		return exitCode(domain.ServiceUnavailable)
 	}
@@ -178,50 +173,6 @@ func exitCode(code domain.Code) int {
 	}
 }
 
-func (c command) execute(ctx context.Context, instance ports.Instance, out io.Writer) error {
-	switch c.name {
-	case "models install":
-		key, err := instance.InstallPack(ctx, instance.Options)
-		if err != nil {
-			return err
-		}
-		return c.write(out, key, "Installed "+key.Model+"/"+key.Variant)
-	case "models remove":
-		key := domain.Key{Model: c.argument, Variant: c.request["variant"]}
-		if err := instance.RemovePack(ctx, key); err != nil {
-			return err
-		}
-		return c.write(out, key, "Removed "+strings.TrimSuffix(key.Model+"/"+key.Variant, "/"))
-	case "settings explain":
-		var lines []string
-		for _, v := range instance.Settings {
-			lines = append(lines, fmt.Sprintf("%s = %v (%s)  %s", v.Name, v.Value, v.Source, v.Help))
-		}
-		return c.write(out, instance.Settings, strings.Join(lines, "\n"))
-	default:
-		return c.status(ctx, instance, out)
-	}
-}
-
-func (c command) status(ctx context.Context, models ports.Models, out io.Writer) error {
-	status, err := models.Status(ctx)
-	if err != nil {
-		return err
-	}
-	if c.name == "doctor" {
-		line := fmt.Sprintf("Version %s\nReady: %t\nQueued: %d\nWorker memory: %d MiB", status.Version, status.Ready, status.Queue, status.Memory.Max)
-		if !status.Ready {
-			line += "\n" + domain.Fail(domain.ModelNotInstalled).Action
-		}
-		return c.write(out, status, line)
-	}
-	lines := []string{"MODEL/VARIANT  INSTALLED  ALLOWED  MEMORY  LANGUAGES"}
-	for _, m := range status.Models {
-		lines = append(lines, fmt.Sprintf("%s/%s  %t  %t  %d MiB  %s", m.ID, m.Variant, m.Installed, m.Allowed, m.MemoryMB, strings.Join(m.Languages, ",")))
-	}
-	return c.write(out, status.Models, strings.Join(lines, "\n"))
-}
-
 func (c command) write(out io.Writer, data any, human string) error {
 	if c.json {
 		return json.NewEncoder(out).Encode(data)
@@ -230,48 +181,170 @@ func (c command) write(out io.Writer, data any, human string) error {
 	return err
 }
 
-func (c command) transcribe(ctx context.Context, instance ports.Instance, out, diag io.Writer) int {
-	// Opening a FIFO for an ordinary read could block before admission.
-	input, err := os.OpenFile(c.argument, os.O_RDONLY|unix.O_NONBLOCK, 0)
+// Run keeps diagnostics separate from the machine-readable output.
+func Run(ctx context.Context, args []string, out, diag io.Writer, cmd Commands) int {
+	if len(args) > 0 && (args[0] == "serve" || args[0] == "mcp") {
+		return process(ctx, args, diag, cmd)
+	}
+	c, err := parse(args)
 	if err != nil {
-		code := domain.AudioUnreadable
-		if os.IsNotExist(err) {
-			code = domain.FileNotFound
+		return c.finish(diag, err)
+	}
+	switch c.name {
+	case "help":
+		_, err = fmt.Fprintln(out, usage)
+	case "version":
+		err = c.write(out, map[string]string{"version": cmd.Version}, cmd.Version)
+	case "transcribe":
+		return c.transcribe(ctx, cmd, out, diag)
+	default:
+		var conn *client.Client
+		conn, err = cmd.Connect(ctx)
+		if err == nil {
+			defer conn.Close()
+			err = c.execute(ctx, conn, cmd.Catalogue, out)
+		} else if c.name == "doctor" {
+			return c.offline(out, diag, err)
 		}
-		return c.finish(diag, domain.Fail(code))
 	}
-	terminalOutput := false
+	return c.finish(diag, err)
+}
+
+func process(ctx context.Context, args []string, diag io.Writer, cmd Commands) int {
+	c := command{name: args[0]}
+	set := flag.NewFlagSet(c.name, flag.ContinueOnError)
+	set.SetOutput(io.Discard)
+	set.BoolVar(&c.json, "json", false, "")
+	config := ports.ServeConfig{Home: cmd.Home}
+	var dirs []string
+	var wait time.Duration
+	if c.name == "serve" {
+		set.DurationVar(&config.IdleExit, "idle-exit", domain.IdleExit, "")
+		set.StringVar(&config.TCP, "tcp", "", "")
+		set.StringVar(&config.TokenFile, "token-file", "", "")
+	} else {
+		set.Func("allow-dir", "", func(dir string) error {
+			if dir == "" {
+				return domain.Fail(domain.RequestInvalid)
+			}
+			dirs = append(dirs, dir)
+			return nil
+		})
+		set.DurationVar(&wait, "wait", domain.MCPWait, "")
+	}
+	if set.Parse(args[1:]) != nil || set.NArg() != 0 || wait < 0 {
+		return c.finish(diag, domain.Fail(domain.RequestInvalid))
+	}
+	if c.name == "serve" {
+		return c.finish(diag, cmd.Serve(ctx, config))
+	}
+	conn, err := cmd.Connect(ctx)
+	if err != nil {
+		return c.finish(diag, err)
+	}
+	defer conn.Close()
+	return c.finish(diag, cmd.MCP(ctx, conn, dirs, wait))
+}
+
+func (c command) options() (client.Request, error) {
+	var o client.Request
+	invalid := domain.Fail(domain.SettingInvalid)
+	for key, value := range c.request {
+		if value == "" {
+			return o, invalid
+		}
+		switch key {
+		case "profile":
+			o.Profile = value
+		case "model":
+			o.Model = value
+		case "variant":
+			o.Variant = value
+		case "use":
+			o.Use = value
+		case "language":
+			o.Languages = strings.Split(value, ",")
+			if value == "auto" {
+				o.Languages = []string{}
+			}
+		case "vocabulary":
+			o.Vocabulary = strings.Split(value, ",")
+		case "max_seconds":
+			n, err := strconv.ParseFloat(value, 64)
+			if err != nil || !(n > 0) {
+				return o, invalid
+			}
+			o.MaxSeconds = n
+		default:
+			parts := strings.Split(key, ".")
+			if len(parts) != 3 || parts[0] != "model" || parts[1] == "" || parts[2] == "" || c.request["model"] != "" && c.request["model"] != parts[1] || o.Model != "" && o.Model != parts[1] {
+				return o, invalid
+			}
+			o.Model = parts[1]
+			if parts[2] == "variant" {
+				if c.request["variant"] != "" {
+					return o, invalid
+				}
+				o.Variant = value
+				continue
+			}
+			n, err := strconv.Atoi(value)
+			if err != nil {
+				return o, invalid
+			}
+			if o.Settings == nil {
+				o.Settings = map[string]int{}
+			}
+			o.Settings[parts[2]] = n
+		}
+	}
+	return o, nil
+}
+
+func (c command) transcribe(ctx context.Context, cmd Commands, out, diag io.Writer) int {
+	opts, err := c.options()
+	if err != nil {
+		return c.finish(diag, err)
+	}
+	file, err := os.OpenFile(c.argument, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if os.IsNotExist(err) {
+		return c.finish(diag, domain.Fail(domain.FileNotFound))
+	}
+	if err != nil {
+		return c.finish(diag, domain.Fail(domain.AudioUnreadable))
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return c.finish(diag, domain.Fail(domain.AudioUnreadable))
+	}
+	conn, err := cmd.Connect(ctx)
+	if err != nil {
+		return c.finish(diag, err)
+	}
+	defer conn.Close()
+	var progress func(client.Job)
 	if f, ok := diag.(*os.File); ok && terminal(f) {
-		terminalOutput = true
-		fmt.Fprintln(f, "Transcribing...")
+		progress = func(j client.Job) { fmt.Fprintf(f, "%s %g seconds\n", j.State, j.ProcessedSeconds) }
 	}
-	id, err := instance.Transcribe(ctx, input, instance.Options)
-	if err != nil {
+	job, err := conn.Transcribe(ctx, file, opts, progress)
+	if err != nil && job.Error == nil {
 		return c.finish(diag, err)
 	}
-	j, err := instance.Wait(ctx, id)
-	if err != nil {
-		return c.finish(diag, err)
-	}
+	return c.deliver(job, out, diag, func() error { return conn.Confirm(ctx, job.ID) })
+}
+
+func (c command) deliver(j client.Job, out, diag io.Writer, confirm func() error) int {
 	if j.Error != nil {
-		if c.report(diag, j.Error) != nil {
+		problem := domain.Fail(domain.Code(j.Error.Code))
+		if c.report(diag, problem) != nil || confirm() != nil {
 			return exitCode(domain.ServiceUnavailable)
 		}
-		if err := instance.Confirm(id); err != nil {
-			// The client has already received its one JSON error object.
-			if c.json {
-				return exitCode(domain.ServiceUnavailable)
-			}
-			return c.finish(diag, err)
-		}
-		return exitCode(j.Error.Code)
+		return exitCode(problem.Code)
 	}
 	t := j.Transcript
 	if t == nil {
 		return c.finish(diag, domain.Fail(domain.EngineFailed))
-	}
-	if terminalOutput {
-		fmt.Fprintf(diag, "Processed %g seconds.\n", t.ProcessedSeconds)
 	}
 	text := t.Text
 	if t.Truncated {
@@ -280,5 +353,130 @@ func (c command) transcribe(ctx context.Context, instance ports.Instance, out, d
 	if err := c.write(out, t, text); err != nil {
 		return c.finish(diag, domain.Fail(domain.ServiceUnavailable))
 	}
-	return c.finish(diag, instance.Confirm(id))
+	return c.finish(diag, confirm())
 }
+
+func (c command) execute(ctx context.Context, conn *client.Client, cat domain.Catalogue, out io.Writer) error {
+	switch c.name {
+	case "settings explain":
+		values, err := conn.Settings(ctx)
+		if err != nil {
+			return err
+		}
+		var lines []string
+		for _, v := range values {
+			lines = append(lines, fmt.Sprintf("%s = %v (%s)  %s", v.Name, v.Value, v.Source, v.Help))
+		}
+		return c.write(out, values, strings.Join(lines, "\n"))
+	case "doctor":
+		status, problems, err := conn.Doctor(ctx)
+		if err != nil {
+			return err
+		}
+		return c.diagnosis(out, status, problems)
+	}
+	models, err := conn.Models(ctx)
+	if err != nil {
+		return err
+	}
+	if c.name == "models list" {
+		lines := []string{"MODEL/VARIANT  INSTALLED  ALLOWED  MEMORY  LANGUAGES"}
+		for _, m := range models {
+			lines = append(lines, fmt.Sprintf("%s/%s  %t  %t  %d MiB  %s", m.ID, m.Variant, m.Installed, m.Allowed, m.MemoryMB, strings.Join(m.Languages, ",")))
+		}
+		return c.write(out, models, strings.Join(lines, "\n"))
+	}
+	return c.changePack(ctx, conn, cat, models, out)
+}
+
+func (c command) changePack(ctx context.Context, conn *client.Client, cat domain.Catalogue, models []client.Model, out io.Writer) error {
+	key := domain.Key{Model: c.argument, Variant: c.request["variant"]}
+	if c.name == "models remove" {
+		found := false
+		for _, m := range models {
+			if m.ID == key.Model && (key.Variant == "" || key.Variant == m.Variant) {
+				found = true
+				if err := conn.Remove(ctx, m.ID, m.Variant); err != nil {
+					return err
+				}
+			}
+		}
+		if !found {
+			return domain.Fail(domain.ModelUnknown)
+		}
+		return c.write(out, key, "Removed "+strings.TrimSuffix(key.Model+"/"+key.Variant, "/"))
+	}
+	opts, err := c.options()
+	if err != nil {
+		return err
+	}
+	if key.Variant == "" {
+		// Explicit installation ranks all allowed variants by quality.
+		eligible := make(map[domain.Key]bool)
+		for _, m := range models {
+			if m.Allowed {
+				eligible[domain.Key{Model: m.ID, Variant: m.Variant}] = true
+			}
+		}
+		p, err := domain.Plan(domain.Options{Model: key.Model, Languages: opts.Languages}, cat, eligible, domain.Machine{Memory: domain.Limit{Max: domain.MaxMemoryMB}}, domain.Policy{Downloads: true})
+		if err != nil {
+			return err
+		}
+		key = p.Key
+	}
+	if err := conn.Install(ctx, key.Model, key.Variant); err != nil {
+		return err
+	}
+	return c.write(out, key, "Installed "+key.Model+"/"+key.Variant)
+}
+
+func (c command) diagnosis(out io.Writer, status client.Status, problems []client.Error) error {
+	var lines []string
+	for i := range problems {
+		p := &problems[i]
+		switch domain.Code(p.Code) {
+		case domain.EngineFailed:
+			p.Message = "An allowed speech engine is unavailable or could not start."
+			p.Action = "Install a verified worker build for this platform."
+			status.Ready = false
+		case domain.ModelNotInstalled:
+			p.Message = "No allowed transcription pack is installed."
+			for _, m := range status.Models {
+				if m.Allowed {
+					p.Action = "Run breans-speech models install " + m.ID + " --variant " + m.Variant + "."
+					break
+				}
+			}
+		case domain.DecoderMissing:
+			p.Action = "Set ffmpeg_path to a working ffmpeg executable."
+		}
+	}
+	lines = []string{fmt.Sprintf("Version %s\nReady: %t\nQueued: %d", status.Version, status.Ready, status.Queue)}
+	for _, p := range problems {
+		lines = append(lines, p.Message+" "+p.Action)
+	}
+	return c.write(out, struct {
+		client.Status
+		Problems []client.Error `json:"problems"`
+	}{status, problems}, strings.Join(lines, "\n"))
+}
+
+func (c command) offline(out, diag io.Writer, err error) int {
+	p := client.Error{Code: string(domain.ServiceUnavailable), Message: "The speech service did not start.", Action: "Run breans-speech serve to see its startup diagnostic."}
+	var problem *client.Error
+	if errors.As(err, &problem) {
+		switch domain.Code(problem.Code) {
+		case domain.PolicyDenied:
+			p = client.Error{Code: problem.Code, Message: "The instance home is not private.", Action: "Use a home owned by the current user with mode 0700."}
+		case domain.SettingInvalid:
+			p = client.Error{Code: problem.Code, Message: "Invalid instance configuration.", Action: "Correct unknown fields or invalid limits in the policy and settings."}
+		}
+	}
+	if e := c.diagnosis(out, client.Status{}, []client.Error{p}); e != nil {
+		return c.finish(diag, e)
+	}
+	return exitCode(domain.ServiceUnavailable)
+}
+
+// Failure renders a startup error before command dispatch.
+func Failure(diag io.Writer, code domain.Code) int { return command{}.finish(diag, domain.Fail(code)) }

@@ -42,12 +42,14 @@ pub struct Description {
     pub name: &'static str,
     /// version identifies the inference library.
     pub version: String,
-    /// assets names all required files.
+    /// assets lists accepted roles. Only identify workers may omit model.
     pub assets: &'static [&'static str],
     /// settings declares the only engine-specific options.
     pub settings: &'static [Setting],
     /// detection indicates whether the engine can identify an allowed language.
     pub detection: bool,
+    /// identify advertises standalone language identification.
+    pub identify: bool,
     /// vocabulary advertises unconditional vocabulary support in describe.
     pub vocabulary: bool,
     /// metal indicates whether an explicit Metal request is supported.
@@ -56,14 +58,18 @@ pub struct Description {
 
 /// Model supplies the language and vocabulary support of the loaded files.
 pub struct Model {
-    /// languages lists unique plain catalogue codes in model order.
+    /// languages lists ASR codes in model order, empty for detector-only workers.
     pub languages: Vec<String>,
+    /// detector_languages lists the independent identify candidates.
+    pub detector_languages: Vec<String>,
     /// vocabulary controls whether the worker accepts nonempty phrase lists.
     pub vocabulary: bool,
 }
 
 /// Request contains only validated options, with defaults applied.
 pub struct Request {
+    /// identify selects detection without transcription.
+    pub identify: bool,
     /// languages contains the nonempty intersection in caller preference order.
     pub languages: Vec<String>,
     /// vocabulary holds the phrases for this request only.
@@ -83,6 +89,8 @@ pub enum Failure {
     LanguageUnsupported,
     /// EngineFailed means inference could not complete.
     EngineFailed,
+    /// UnsupportedCpu means the native inference library cannot run on this host.
+    UnsupportedCpu,
     /// MemoryLimit means private memory exceeded the configured cap.
     MemoryLimit,
 }
@@ -106,6 +114,10 @@ impl Failure {
                 "engine_failed",
                 "The engine failed. Restart the worker and retry.",
             ),
+            Self::UnsupportedCpu => (
+                "engine_failed",
+                "This engine requires AVX2, FMA, F16C and SSE4.2. Use a compatible CPU or choose TinyASR.",
+            ),
             Self::MemoryLimit => (
                 "memory_limit",
                 "Private memory exceeded the cap. Choose a smaller model.",
@@ -120,6 +132,14 @@ pub trait Engine: Sized {
     fn describe() -> Description;
     /// load opens the configured files and reports the loaded model's capabilities.
     fn load(options: &Options) -> Result<(Self, Model), Failure>;
+    /// identify returns an allowed language and confidence, or None for silence.
+    fn identify(
+        &mut self,
+        _request: &Request,
+        _audio: &mut Audio<'_>,
+    ) -> Result<Option<(String, f32)>, Failure> {
+        Err(Failure::RequestInvalid)
+    }
     /// transcribe consumes one window and sends only finished pieces to the sink.
     fn transcribe(
         &mut self,

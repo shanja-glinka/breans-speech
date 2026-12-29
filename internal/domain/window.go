@@ -1,15 +1,6 @@
 package domain
 
-// HasSignal excludes digital silence. The worker's mandatory detector judges
-// noise and quiet speech without losing any of the original timeline.
-func (r Recording) HasSignal() bool {
-	for _, sample := range r.PCM {
-		if sample != 0 {
-			return true
-		}
-	}
-	return false
-}
+import "encoding/binary"
 
 // A short energy window avoids splitting on a single zero crossing. Search
 // at most the last quarter or two seconds to bound repeated recognition work.
@@ -18,25 +9,22 @@ const (
 	searchTail = 2 * SampleRate
 )
 
-// Window returns a quiet cut within the loaded worker's maximum input length.
-func Window(pcm []int16, maxSeconds int) int {
-	if maxSeconds <= 0 {
-		return 0
-	}
-	if maxSeconds >= (len(pcm)+SampleRate-1)/SampleRate {
-		return len(pcm)
-	}
-	end := maxSeconds * SampleRate
+// TailSamples bounds the quiet search to the last part of a full window.
+func TailSamples(samples int) int { return min(samples/4, searchTail) }
+
+// QuietCut finds a stable low-energy boundary in a little-endian PCM tail.
+func QuietCut(tail []byte, end int) int {
 	cut := end
 	var lowest int64 = 1 << 62
-	for i := end; i >= end-min(end/4, searchTail)+quietBlock; i -= quietBlock {
+	for i := len(tail); i >= 2*quietBlock; i -= 2 * quietBlock {
 		var energy int64
-		for _, s := range pcm[i-quietBlock : i] {
-			energy += int64(s) * int64(s)
+		for j := i - 2*quietBlock; j < i; j += 2 {
+			v := int64(int16(binary.LittleEndian.Uint16(tail[j:])))
+			energy += v * v
 		}
 		if energy < lowest {
 			lowest = energy
-			cut = i - quietBlock/2
+			cut = end - (len(tail)-i)/2 - quietBlock/2
 		}
 	}
 	if cut == end-quietBlock/2 {

@@ -65,6 +65,14 @@ paths:
     delete:
       summary: Remove from the disk
       responses: { "204": { description: Removed }, default: { $ref: "#/components/responses/Error" } }
+  /v1/doctor:
+    get:
+      summary: Checks the workers, the decoder, the disk and the policy. Slow, because it starts every installed engine
+      responses: { "200": { description: Problems with their fixes. Empty when all is well, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Error" } } } } } }
+  /v1/service/drain:
+    post:
+      summary: Stop taking jobs, finish the accepted ones and exit when every result was delivered
+      responses: { "202": { description: Draining, content: { application/json: { schema: { $ref: "#/components/schemas/Status" } } } } }
   /v1/settings:
     get:
       summary: Effective settings, each with the layer it came from
@@ -138,6 +146,9 @@ components:
         version: { type: string }
         ready: { type: boolean }
         queue: { type: integer }
+        draining: { type: boolean }
+        pending_results: { type: integer, description: Finished jobs that nobody has confirmed yet }
+        installing: { type: string, description: The model that is being installed in the background }
         limits: { type: object, additionalProperties: { $ref: "#/components/schemas/Limit" } }
         models: { type: array, items: { $ref: "#/components/schemas/Model" } }
     Error:

@@ -7,8 +7,12 @@ import (
 	"syscall"
 
 	"github.com/shanja-glinka/breans-speech/catalogue"
+	"github.com/shanja-glinka/breans-speech/client"
 	"github.com/shanja-glinka/breans-speech/internal/adapters/cli"
 	"github.com/shanja-glinka/breans-speech/internal/adapters/decoder"
+	"github.com/shanja-glinka/breans-speech/internal/adapters/httpapi"
+	"github.com/shanja-glinka/breans-speech/internal/adapters/instance"
+	"github.com/shanja-glinka/breans-speech/internal/adapters/mcp"
 	"github.com/shanja-glinka/breans-speech/internal/adapters/packstore"
 	"github.com/shanja-glinka/breans-speech/internal/adapters/results"
 	"github.com/shanja-glinka/breans-speech/internal/adapters/settings"
@@ -18,29 +22,43 @@ import (
 	"github.com/shanja-glinka/breans-speech/internal/ports"
 )
 
-var version = "dev"
+var version = client.Version
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := cli.Run(ctx, os.Args[1:], version, os.Stdout, os.Stderr, start)
+	code := run(ctx)
 	stop()
 	os.Exit(code)
 }
 
-func start(request map[string]string) (ports.Instance, error) {
+func run(ctx context.Context) int {
 	cat, err := catalogue.Load()
 	if err != nil {
-		return ports.Instance{}, domain.Fail(domain.PackCorrupt)
+		return cli.Failure(os.Stderr, domain.PackCorrupt)
 	}
-	home, err := settings.Home()
+	home, err := instance.Home("")
 	if err != nil {
-		return ports.Instance{}, err
+		return cli.Failure(os.Stderr, domain.CodeOf(err))
 	}
-	return openInstance(home, cat, request)
+	exe, err := os.Executable()
+	if err != nil {
+		return cli.Failure(os.Stderr, domain.ServiceUnavailable)
+	}
+	return cli.Run(ctx, os.Args[1:], os.Stdout, os.Stderr, commands(home, exe, cat))
 }
 
-func openInstance(home string, cat domain.Catalogue, request map[string]string) (ports.Instance, error) {
-	config, err := settings.Load(home, cat, request)
+func commands(home, exe string, cat domain.Catalogue) cli.Commands {
+	return cli.Commands{Home: home, Version: version, Catalogue: cat,
+		Connect: func(ctx context.Context) (*client.Client, error) {
+			return client.Connect(ctx, client.Options{Executable: exe, Home: home, Version: version})
+		},
+		Serve: func(ctx context.Context, c ports.ServeConfig) error {
+			return httpapi.Serve(ctx, c, func() (ports.Instance, error) { return openInstance(home, cat) })
+		}, MCP: mcp.Run}
+}
+
+func openInstance(home string, cat domain.Catalogue) (ports.Instance, error) {
+	config, err := settings.Load(home, cat, nil)
 	if err != nil {
 		return ports.Instance{}, err
 	}
@@ -53,12 +71,13 @@ func openInstance(home string, cat domain.Catalogue, request map[string]string) 
 	config.App.Version = version
 	config.App.Results = store
 	config.App.Packs = packs
-	config.App.Decoder = decoder.Decoder{}
+	config.App.Decoder = decoder.Decoder{Home: home, FFmpeg: config.FFmpeg}
 	config.App.Worker = supervisor
 	service, err := app.New(config.App)
 	if err != nil {
 		return ports.Instance{}, err
 	}
-	return ports.Instance{Transcriber: service, Models: service, Options: config.Options, Settings: config.Settings,
-		Close: func() { service.Close(); supervisor.Close() }}, nil
+	return ports.Instance{Service: service, Options: config.Options, Settings: config.Settings, Pending: store.Pending,
+		Diagnose: service.Diagnose,
+		Close:    func() { service.Close(); supervisor.Close() }}, nil
 }

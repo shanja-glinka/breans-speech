@@ -107,6 +107,19 @@ type candidate struct {
 	reason    string
 }
 
+// DownloadBytes includes shared assets in the catalogue's transfer estimate.
+func (m Model) DownloadBytes(v Variant) int64 {
+	var total int64
+	for _, files := range [][]File{m.SharedFiles, v.Files} {
+		for _, file := range files {
+			total += file.Bytes
+		}
+	}
+	return total
+}
+
+func (c candidate) cost() int64 { return c.model.DownloadBytes(c.variant) }
+
 func (c candidate) key() Key { return Key{c.model.ID, c.variant.ID} }
 
 func (c candidate) measure(name string) (float64, bool) {
@@ -190,7 +203,7 @@ func (o Options) matches(m Model, v Variant) bool {
 }
 
 func (o Options) compatible(m Model) bool {
-	if !containsAll(m.Capabilities, o.Capabilities) || len(o.Vocabulary) > 0 && !slices.Contains(m.Capabilities, "vocabulary") {
+	if !containsAll(m.Capabilities, o.Capabilities) {
 		return false
 	}
 	for k, value := range o.Settings {
@@ -217,6 +230,9 @@ func Plan(o Options, cat Catalogue, installed map[Key]bool, machine Machine, pol
 		}
 	}
 	for _, m := range cat.Models {
+		if m.Kind == "detector" {
+			continue
+		}
 		for _, v := range m.Variants {
 			if !o.matches(m, v) {
 				continue
@@ -262,8 +278,12 @@ func Plan(o Options, cat Catalogue, installed map[Key]bool, machine Machine, pol
 
 func choose(items []candidate, o Options, installed map[Key]bool, p Policy, reasons []string) (Selection, error) {
 	best := items[0]
+	smallest := best
 	var local *candidate
 	for i, item := range items {
+		if item.cost() < smallest.cost() || item.cost() == smallest.cost() && better(item, smallest) {
+			smallest = item
+		}
 		if better(item, best) {
 			best = item
 		}
@@ -276,14 +296,26 @@ func choose(items []candidate, o Options, installed map[Key]bool, p Policy, reas
 		offer = best.model.ID + "/" + best.variant.ID
 		best = *local
 		reasons = append(reasons, "Using an installed pack. A higher-ranked pack is available.")
-	} else if local == nil && !p.Downloads {
-		return Selection{}, Fail(ModelNotInstalled)
+	} else if local == nil {
+		if !p.Downloads {
+			return Selection{}, Fail(ModelNotInstalled)
+		}
+		if smallest.key() != best.key() {
+			offer = best.model.ID + "/" + best.variant.ID
+		}
+		best = smallest
+		reasons = append(reasons, "Smallest eligible download for first use.")
+	}
+	if len(o.Vocabulary) > 0 && !slices.Contains(best.model.Capabilities, "vocabulary") {
+		reasons = append(reasons, "Vocabulary ignored because this model does not support hints.")
 	}
 	device := o.Models[best.model.ID].Device
 	if device == "" {
 		device = "auto"
 	}
-	reasons = append(reasons, best.reason)
+	if offer == "" {
+		reasons = append(reasons, best.reason)
+	}
 	if len(o.Languages) > 0 {
 		reasons = append(reasons, "Supports "+strings.Join(o.Languages, ", ")+".")
 	}

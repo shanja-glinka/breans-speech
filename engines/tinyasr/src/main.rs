@@ -10,6 +10,8 @@ use tinyasr::{Models, Transcription, Word, lid};
 // TinyLID consumes up to 30 seconds. Feed ASR in smaller blocks so it can
 // discard decoded audio even when a caller sends the entire window at once.
 const LID_SAMPLES: usize = 30 * SAMPLE_RATE;
+// Attention memory grows quadratically. Three passes fit the detector pack's budget.
+const LID_PASS: usize = LID_SAMPLES / 3;
 const BLOCK: usize = SAMPLE_RATE;
 // Match the recognizer's end-of-turn pause plus its confirmation interval.
 const PAUSE: f32 = 0.48;
@@ -21,7 +23,7 @@ const BEAM: Setting = Setting {
 };
 
 struct Tiny {
-    models: Models,
+    models: Option<Models>,
     detector: lid::Model,
 }
 
@@ -62,13 +64,17 @@ struct Selection {
 }
 
 impl Tiny {
+    fn models(&self) -> Result<&Models, Failure> {
+        self.models.as_ref().ok_or(Failure::RequestInvalid)
+    }
+
     fn choose(
         &self,
         request: &Request,
         audio: &mut Audio<'_>,
         sink: &mut Sink<'_>,
     ) -> Result<Selection, Failure> {
-        let codes = self.models.langs();
+        let codes = self.models()?.langs();
         let allowed = &request.languages;
         let mut selection = Selection {
             code: model_code(&codes, &allowed[0])?.into(),
@@ -112,8 +118,9 @@ impl Tiny {
     }
 
     fn decoder(&self, code: &str, request: &Request) -> Result<Transcription<'_>, Failure> {
-        let mut decoder = Transcription::new(&self.models, code, request.settings["beam"] as usize)
-            .map_err(|_| Failure::EngineFailed)?;
+        let mut decoder =
+            Transcription::new(self.models()?, code, request.settings["beam"] as usize)
+                .map_err(|_| Failure::EngineFailed)?;
         let phrases: Vec<_> = request.vocabulary.iter().map(String::as_str).collect();
         decoder.set_context_phrases(&phrases, tinyasr::DEFAULT_CONTEXT_SCORE);
         Ok(decoder)
@@ -128,6 +135,7 @@ impl Engine for Tiny {
             assets: &["model", "vad", "lid"],
             settings: &[BEAM],
             detection: true,
+            identify: true,
             vocabulary: true,
             metal: false,
         }
@@ -135,19 +143,76 @@ impl Engine for Tiny {
 
     fn load(options: &Options) -> Result<(Self, Model), Failure> {
         let files = &options.assets;
-        let mut models =
-            Models::load_file(&files["model"], &files["vad"]).map_err(|_| Failure::ModelInvalid)?;
+        let models = if let Some(path) = files.get("model") {
+            let mut asr =
+                Models::load_file(path, &files["vad"]).map_err(|_| Failure::ModelInvalid)?;
+            asr.set_threads(options.threads);
+            Some(asr)
+        } else {
+            None
+        };
         let mut detector =
             lid::Model::from_file(&files["lid"]).map_err(|_| Failure::ModelInvalid)?;
         let vad = std::fs::read(&files["vad"]).map_err(|_| Failure::ModelInvalid)?;
         detector.set_vad(&vad).map_err(|_| Failure::ModelInvalid)?;
-        models.set_threads(options.threads);
         detector.set_threads(options.threads);
+        // TinyLID also scores two classes that are not languages.
+        let codes: Vec<_> = detector
+            .languages()
+            .iter()
+            .map(String::as_str)
+            .filter(|s| !matches!(*s, "other" | "nospeech"))
+            .collect();
         let model = Model {
-            languages: languages(&models.langs()),
-            vocabulary: true,
+            languages: models
+                .as_ref()
+                .map_or_else(Vec::new, |asr| languages(&asr.langs())),
+            detector_languages: languages(&codes),
+            vocabulary: models.is_some(),
         };
         Ok((Self { models, detector }, model))
+    }
+
+    fn identify(
+        &mut self,
+        request: &Request,
+        audio: &mut Audio<'_>,
+    ) -> Result<Option<(String, f32)>, Failure> {
+        let candidates: Vec<_> = request.languages.iter().map(String::as_str).collect();
+        let mut pcm = Vec::new();
+        audio.read(&mut pcm, audio.remaining())?;
+        // detect() duplicates all voiced samples before applying its limit.
+        // Free the original window before allocating the encoder workspace.
+        let ranges = self
+            .detector
+            .speech_ranges(&pcm)
+            .ok_or(Failure::EngineFailed)?;
+        let speech = first_speech(&pcm, &ranges);
+        drop(pcm);
+        if speech.is_empty() {
+            return Ok(None);
+        }
+        let mut probabilities = vec![0.0; self.detector.languages().len()];
+        // Balance the windows so a short tail never decides a language alone.
+        let window = speech.len().div_ceil(speech.len().div_ceil(LID_PASS));
+        for part in speech.chunks(window) {
+            let weight = part.len() as f32 / speech.len() as f32;
+            let prediction = self.detector.predict(part, lid::Mode::Fast);
+            for (p, value) in probabilities.iter_mut().zip(prediction) {
+                *p += weight * value;
+            }
+        }
+        let scores = self.detector.restrict(&probabilities, &candidates);
+        let prediction = self
+            .detector
+            .languages()
+            .iter()
+            .zip(scores)
+            .map(|(tag, score)| (plain(tag).to_ascii_lowercase(), score))
+            .filter(|(code, _)| request.languages.contains(code))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .ok_or(Failure::EngineFailed)?;
+        Ok(Some(prediction))
     }
 
     fn transcribe(
@@ -178,6 +243,18 @@ impl Engine for Tiny {
         asr.finish();
         emit(&mut asr, offset, duration, sink)
     }
+}
+
+fn first_speech(pcm: &[f32], ranges: &[(usize, usize)]) -> Vec<f32> {
+    let mut speech = Vec::with_capacity(LID_SAMPLES.min(pcm.len()));
+    for &(start, end) in ranges {
+        let count = (end - start).min(LID_SAMPLES - speech.len());
+        speech.extend_from_slice(&pcm[start..start + count]);
+        if speech.len() == LID_SAMPLES {
+            break;
+        }
+    }
+    speech
 }
 
 fn emit(
@@ -308,5 +385,17 @@ mod tests {
                 (1.5, 1.6, "Three".into())
             ]
         );
+    }
+
+    #[test]
+    fn speech_budget_skips_quiet_and_stops_inside_a_range() {
+        let mut pcm = vec![0.0; LID_SAMPLES * 2];
+        pcm[10..20].fill(1.0);
+        pcm[LID_SAMPLES..].fill(0.5);
+        let speech = first_speech(&pcm, &[(10, 20), (LID_SAMPLES, pcm.len())]);
+        assert_eq!(speech.len(), LID_SAMPLES);
+        assert_eq!(speech[..10], [1.0; 10]);
+        assert!(speech[10..].iter().all(|&x| x == 0.5));
+        assert!(first_speech(&pcm, &[]).is_empty());
     }
 }

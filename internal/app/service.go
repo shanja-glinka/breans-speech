@@ -9,13 +9,17 @@ import (
 
 // Decoder returns bounded, normalised samples without taking file ownership.
 type Decoder interface {
+	Check(context.Context) error
 	Decode(context.Context, *os.File, domain.DurationLimit) (domain.Recording, error)
 }
 
 // Packs manages operations on exact, pinned catalogue keys.
 type Packs interface {
+	Check(context.Context) error
 	Installed(context.Context) (map[domain.Key]bool, error)
 	Install(context.Context, domain.Key) error
+	UpgradeFailure(domain.Key) (time.Time, error)
+	RecordUpgradeFailure(domain.Key, time.Time) error
 	Remove(context.Context, domain.Key) error
 }
 
@@ -34,22 +38,24 @@ type Results interface {
 
 // Config supplies the instance limits, ports and time source.
 type Config struct {
-	Catalogue  domain.Catalogue
-	Policy     domain.Policy
-	Machine    domain.Machine
-	QueueLimit domain.Limit
-	Version    string
-	Decoder    Decoder
-	Packs      Packs
-	Worker     Worker
-	Results    Results
-	Now        func() time.Time
+	Catalogue   domain.Catalogue
+	Policy      domain.Policy
+	Machine     domain.Machine
+	QueueLimit  domain.Limit
+	MaxDuration time.Duration
+	Version     string
+	Decoder     Decoder
+	Packs       Packs
+	Worker      Worker
+	Results     Results
+	Now         func() time.Time
 }
 
 // Service serializes recognition and shares the same policy with pack operations.
 type Service struct {
-	config Config
-	queue  queue
+	config   Config
+	queue    queue
+	upgrades upgrades
 }
 
 // New removes stale private results before accepting work.
@@ -66,6 +72,7 @@ func New(c Config) (*Service, error) {
 	}
 	s := &Service{config: c}
 	s.queue.init()
+	s.upgrades.init()
 	s.queue.mu.Lock()
 	s.armLocked(next)
 	s.queue.mu.Unlock()
@@ -128,13 +135,14 @@ type ModelStatus struct {
 
 // Status reports effective instance limits and the current pack inventory.
 type Status struct {
+	Installing string                     `json:"-"`
 	Ready      bool                       `json:"ready"`
 	Version    string                     `json:"version"`
 	Queue      int                        `json:"queue"`
 	Limits     map[string]domain.Coverage `json:"limits"`
-	Memory     domain.Limit               `json:"memory_mb"`
-	QueueLimit domain.Limit               `json:"queue_limit"`
-	Disk       domain.Limit               `json:"disk_bytes"`
+	Memory     domain.Limit               `json:"-"`
+	QueueLimit domain.Limit               `json:"-"`
+	Disk       domain.Limit               `json:"-"`
 	Models     []ModelStatus              `json:"models"`
 }
 
@@ -148,17 +156,17 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	result := Status{Version: c.Version, Queue: s.queue.depth(), QueueLimit: c.QueueLimit, Memory: c.Policy.Cap(c.Machine.Memory), Limits: map[string]domain.Coverage{}, Disk: domain.Limit{Max: c.Policy.DiskBytes, Source: "policy"}}
 	for _, use := range []string{"dictation", "voice_message", "recording"} {
 		_, l, _ := domain.Usage(use)
-		l = l.Effective(c.Policy, 0)
+		l = l.Effective(c.Policy, c.MaxDuration)
 		result.Limits[use] = domain.Coverage{MaxSeconds: l.Max.Seconds(), Source: l.Source}
 	}
+	result.Installing = s.upgrades.status()
+	result.Models = []ModelStatus{}
 	for _, m := range c.Catalogue.Models {
+		if m.Kind == "detector" {
+			continue
+		}
 		for _, v := range m.Variants {
-			var size int64
-			for _, files := range [][]domain.File{m.SharedFiles, v.Files} {
-				for _, f := range files {
-					size += f.Bytes
-				}
-			}
+			size := m.DownloadBytes(v)
 			local := installed[domain.Key{Model: m.ID, Variant: v.ID}]
 			allowed := c.Policy.Allows(m) && int64(v.MemoryMB) <= result.Memory.Max
 			result.Models = append(result.Models, ModelStatus{m.ID, v.ID, v.Languages, size, v.MemoryMB, m.License, local, allowed})

@@ -33,7 +33,7 @@ func hello(mode, engine string, describe bool) {
 		os.Exit(1)
 	}
 	for _, model := range c.Models {
-		if model.Engine != engine {
+		if model.Engine != engine || model.Kind == "detector" {
 			continue
 		}
 		settings := append([]string{}, slices.Sorted(maps.Keys(model.Settings))...)
@@ -47,6 +47,9 @@ func hello(mode, engine string, describe bool) {
 				langs = append(langs, v.Languages...)
 			}
 			ready["languages"] = slices.Compact(slices.Sorted(slices.Values(langs)))
+		}
+		if engine == "tinyasr" {
+			ready["capabilities"] = append(model.Capabilities, "identify")
 		}
 		if mode == "version" {
 			ready["protocol"] = 2
@@ -95,8 +98,8 @@ func main() {
 			return
 		}
 		var r request
-		if err != nil || json.Unmarshal(line, &r) != nil || r.Type != "transcribe" || r.ID == "" ||
-			r.Samples <= 0 || r.Samples > window*domain.SampleRate || r.Languages == nil || r.Vocabulary == nil || r.Settings == nil {
+		if err != nil || json.Unmarshal(line, &r) != nil || (r.Type != "transcribe" && r.Type != "identify") || r.ID == "" ||
+			r.Samples <= 0 || r.Samples > window*domain.SampleRate || r.Languages == nil || r.Type == "transcribe" && (r.Vocabulary == nil || r.Settings == nil) || r.Type == "identify" && (r.Vocabulary != nil || r.Settings != nil) {
 			os.Exit(1)
 		}
 		if _, err := io.CopyN(io.Discard, in, int64(r.Samples)*2); err != nil {
@@ -114,6 +117,11 @@ type request struct {
 }
 
 func respond(mode string, r request) {
+	if r.Type == "identify" {
+		fmt.Printf("{\"type\":\"language\",\"id\":%q,\"language\":\"ru\",\"confidence\":1}\n", r.ID)
+		fmt.Printf("{\"type\":\"done\",\"id\":%q,\"language\":\"ru\",\"speech\":true}\n", r.ID)
+		return
+	}
 	switch mode {
 	case "progress":
 		for {

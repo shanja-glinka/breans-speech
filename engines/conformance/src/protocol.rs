@@ -33,7 +33,11 @@ pub(super) fn ready(v: &Value, loaded: bool) -> Check {
                 ensure(
                     matches!(
                         name,
-                        "language_detection" | "punctuation" | "timestamps" | "vocabulary"
+                        "language_detection"
+                            | "punctuation"
+                            | "timestamps"
+                            | "vocabulary"
+                            | "identify"
                     ),
                     "unknown capability",
                 )?;
@@ -60,11 +64,19 @@ pub(super) fn header(id: &str, samples: usize, languages: &[&str]) -> Value {
     json!({"type":"transcribe","id":id,"samples":samples,"languages":languages,"vocabulary":[],"settings":{}})
 }
 
-struct Response {
+#[derive(Copy, Clone, PartialEq)]
+pub(super) enum Mode {
+    Transcribe,
+    Detect,
+    Identify,
+}
+
+pub(super) struct Response {
+    pub(super) text: String,
+    pub(super) language: Option<String>,
     seconds: f64,
     progress: f64,
     end: Option<f64>,
-    language: Option<String>,
 }
 
 impl Response {
@@ -74,10 +86,13 @@ impl Response {
             progress: 0.0,
             end: None,
             language: None,
+            text: String::new(),
         }
     }
 
-    fn observe(&mut self, v: &Value, allowed: &[&str], detect: bool, speech: bool) -> Check<bool> {
+    fn observe(&mut self, v: &Value, allowed: &[&str], mode: Mode, speech: bool) -> Check<bool> {
+        let detect = mode != Mode::Transcribe;
+        let identify = mode == Mode::Identify;
         match v["type"].as_str() {
             Some("progress") => {
                 let t = v["processed_seconds"].as_f64().ok_or("missing progress")?;
@@ -91,9 +106,10 @@ impl Response {
                 let code = v["language"].as_str().ok_or("missing language")?;
                 ensure(
                     detect
+                        && speech
                         && self.language.is_none()
                         && self.end.is_none()
-                        && allowed.contains(&code),
+                        && (allowed.is_empty() || allowed.contains(&code)),
                     "unexpected, duplicate or late language",
                 )?;
                 ensure(
@@ -106,7 +122,7 @@ impl Response {
             }
             Some("segment") => {
                 ensure(
-                    speech && (!detect || self.language.is_some()),
+                    !identify && speech && (!detect || self.language.is_some()),
                     "unexpected segment or missing detection",
                 )?;
                 let start = v["start"].as_f64().ok_or("missing start")?;
@@ -119,22 +135,29 @@ impl Response {
                     v["text"].as_str().is_some_and(|t| !t.trim().is_empty()),
                     "empty segment",
                 )?;
+                self.text
+                    .push_str(v["text"].as_str().ok_or("missing text")?);
                 self.end = Some(end);
             }
             Some("done") => {
                 ensure(
-                    v["speech"] == speech && self.end.is_some() == speech,
+                    v["speech"] == speech
+                        && self.end.is_some() == (speech && !identify)
+                        && self.language.is_some() == (speech && detect),
                     "wrong speech verdict or segment count",
                 )?;
                 let actual = v["language"].as_str().ok_or("missing final language")?;
-                if !detect {
-                    ensure(actual == allowed[0], "worker ignored language preference")?;
+                if identify && !speech {
+                    ensure(actual.is_empty(), "language on silence")?;
+                } else {
+                    ensure(
+                        !actual.is_empty()
+                            && (allowed.is_empty() || allowed.contains(&actual))
+                            && self.language.as_deref().is_none_or(|s| s == actual),
+                        "wrong final language",
+                    )?;
                 }
-                ensure(
-                    allowed.contains(&actual)
-                        && self.language.as_deref().is_none_or(|s| s == actual),
-                    "wrong final language",
-                )?;
+                self.language = Some(actual.into());
                 return Ok(true);
             }
             Some("error") if v["code"] == "memory_limit" => return Err("memory limit"),
@@ -145,18 +168,23 @@ impl Response {
     }
 }
 
-pub(super) fn transcribe(
+pub(super) fn exchange(
     pipes: &mut Pipes,
     id: &str,
     pcm: &[u8],
     allowed: &[&str],
-    detect: bool,
+    mode: Mode,
     speech: bool,
-) -> Check {
+) -> Check<Response> {
     let n = pcm.len() / 2;
     let mut response = Response::new(n);
     let mut heartbeat = Instant::now();
-    pipes.exchange(&header(id, n, allowed), pcm, |pipes| {
+    let request = if mode == Mode::Identify {
+        json!({"type":"identify","samples":n,"languages":allowed,"id":id})
+    } else {
+        header(id, n, allowed)
+    };
+    pipes.exchange(&request, pcm, |pipes| {
         loop {
             let v = pipes.receive()?;
             ensure(v["id"] == id, "wrong id or output after final frame")?;
@@ -167,32 +195,53 @@ pub(super) fn transcribe(
             if v["type"] == "progress" {
                 heartbeat = Instant::now();
             }
-            if response.observe(&v, allowed, detect, speech)? {
+            if response.observe(&v, allowed, mode, speech)? {
                 return Ok(());
             }
         }
-    })
+    })?;
+    Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn identify_requires_confidence_and_forbids_segments() {
+        let mut r = Response::new(RATE);
+        let done = json!({"type":"done","language":"en","speech":true});
+        assert!(r.observe(&done, &[], Mode::Identify, true).is_err());
+        let mut language = json!({"type":"language","language":"en"});
+        for bad in [Value::Null, json!(-0.1), json!(1.1)] {
+            language["confidence"] = bad;
+            assert!(r.observe(&language, &[], Mode::Identify, true).is_err());
+        }
+        language["confidence"] = json!(0.7);
+        assert!(!r.observe(&language, &["en"], Mode::Identify, true).unwrap());
+        let segment = json!({"type":"segment","text":"test","start":0,"end":1});
+        assert!(r.observe(&segment, &[], Mode::Identify, true).is_err());
+        assert!(r.observe(&done, &[], Mode::Identify, true).unwrap());
+    }
+
+    #[test]
     fn rejects_bad_detection_and_silence_hallucinations() {
         let mut r = Response::new(RATE);
         let languages = &["ru", "en"];
         let segment = json!({"type":"segment","text":"test","start":0,"end":1});
-        assert!(r.observe(&segment, languages, false, false).is_err());
-        assert!(r.observe(&segment, languages, true, true).is_err());
+        assert!(
+            r.observe(&segment, languages, Mode::Transcribe, false)
+                .is_err()
+        );
+        assert!(r.observe(&segment, languages, Mode::Detect, true).is_err());
         let detected = json!({"type":"language","language":"ru","confidence":0.95});
-        assert!(!r.observe(&detected, languages, true, true).unwrap());
-        assert!(!r.observe(&segment, languages, true, true).unwrap());
-        assert!(r.observe(&detected, languages, true, true).is_err());
+        assert!(!r.observe(&detected, languages, Mode::Detect, true).unwrap());
+        assert!(!r.observe(&segment, languages, Mode::Detect, true).unwrap());
+        assert!(r.observe(&detected, languages, Mode::Detect, true).is_err());
         assert!(
             r.observe(
                 &json!({"type":"done","language":"en","speech":true}),
                 languages,
-                true,
+                Mode::Detect,
                 true
             )
             .is_err()

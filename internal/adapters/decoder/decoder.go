@@ -2,6 +2,7 @@ package decoder
 
 import (
 	"context"
+	"github.com/shanja-glinka/breans-speech/internal/adapters/privatefile"
 	"math"
 	"os"
 
@@ -9,18 +10,48 @@ import (
 )
 
 // Decoder converts an open regular file into mono protocol PCM.
-type Decoder struct{}
+type Decoder struct{ Home, FFmpeg string }
+
+type spool struct {
+	file           *os.File
+	samples, first int
+	energy, peak   float64
+}
+
+func (s *spool) append(block []byte) error {
+	for i := 0; i < len(block); i += 2 {
+		v := float64(int16(le.Uint16(block[i:])))
+		if v != 0 && s.peak == 0 {
+			s.first = s.samples + i/2
+		}
+		s.energy += v * v
+		s.peak = max(s.peak, math.Abs(v))
+	}
+	if _, err := s.file.Write(block); err != nil {
+		return domain.Fail(domain.DiskFull)
+	}
+	s.samples += len(block) / 2
+	return nil
+}
 
 // Decode applies the effective sample budget before measuring loudness.
-func (Decoder) Decode(ctx context.Context, input *os.File, limit domain.DurationLimit) (domain.Recording, error) {
+func (d Decoder) Decode(ctx context.Context, input *os.File, limit domain.DurationLimit) (domain.Recording, error) {
 	if limit.Samples() <= 0 {
 		return domain.Recording{}, domain.Fail(domain.RequestInvalid)
 	}
 	bounded, cancel := context.WithTimeout(ctx, domain.DecoderTimeout)
 	defer cancel()
-	rec, err := decode(bounded, input, limit.Samples())
+	file, err := privatefile.Open(d.Home)
+	if err != nil {
+		return domain.Recording{}, err
+	}
+	dst := &spool{file: file}
+	rec, err := d.decode(bounded, input, limit.Samples(), dst)
 	if err == nil {
-		normalise(bounded, rec.PCM)
+		err = dst.normalise(bounded)
+	}
+	if err != nil || bounded.Err() != nil {
+		file.Close()
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -30,10 +61,11 @@ func (Decoder) Decode(ctx context.Context, input *os.File, limit domain.Duration
 	case err != nil:
 		return domain.Recording{}, err
 	}
+	rec.PCM, rec.Samples, rec.Signal, rec.FirstSignal = file, dst.samples, dst.peak > 0, dst.first
 	return rec, nil
 }
 
-func decode(ctx context.Context, input *os.File, samples int) (domain.Recording, error) {
+func (d Decoder) decode(ctx context.Context, input *os.File, samples int, dst *spool) (domain.Recording, error) {
 	info, err := input.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || ctx.Err() != nil {
 		return domain.Recording{}, domain.Fail(domain.AudioUnreadable)
@@ -49,40 +81,38 @@ func decode(ctx context.Context, input *os.File, samples int) (domain.Recording,
 			return domain.Recording{}, err
 		}
 		if wav.native() {
-			return wav.convert(ctx, input, samples)
+			return wav.convert(ctx, input, samples, dst)
 		}
 	}
 	// ISO media can store the packet index after the audio. The ffmpeg fd
 	// protocol preserves seeking there. Pipes work on older releases elsewhere.
-	return ffmpeg(ctx, input, samples, string(header[4:8]) == "ftyp")
+	return ffmpeg(ctx, input, d.FFmpeg, dst, samples, string(header[4:8]) == "ftyp")
 }
 
-// Two scans of the limited buffer keep gain fixed across pauses. Measuring the
-// peak over the same samples prevents a quiet introduction clipping later words.
-func normalise(ctx context.Context, pcm []int16) {
-	var energy, peak float64
-	for start := 0; start < len(pcm); start += domain.DecoderBlockSamples {
+// One gain for the whole recording preserves pauses. The measured peak
+// prevents louder words after a quiet introduction from clipping.
+func (s *spool) normalise(ctx context.Context) error {
+	if s.peak == 0 {
+		return nil
+	}
+	rms := math.Sqrt(s.energy / float64(s.samples))
+	gain := min(domain.DecoderMaxGain, math.MaxInt16/s.peak, domain.DecoderTargetRMS*math.MaxInt16/rms)
+	buf := make([]byte, 2*domain.DecoderBlockSamples)
+	for at := 0; at < 2*s.samples; at += len(buf) {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
-		for _, s := range pcm[start:min(start+domain.DecoderBlockSamples, len(pcm))] {
-			v := float64(s)
-			energy += v * v
-			peak = max(peak, math.Abs(v))
+		block := buf[:min(len(buf), 2*s.samples-at)]
+		if _, err := s.file.ReadAt(block, int64(at)); err != nil {
+			return domain.Fail(domain.AudioUnreadable)
 		}
-	}
-	if peak == 0 {
-		return
-	}
-	rms := math.Sqrt(energy / float64(len(pcm)))
-	gain := min(domain.DecoderMaxGain, math.MaxInt16/peak, domain.DecoderTargetRMS*math.MaxInt16/rms)
-	for start := 0; start < len(pcm); start += domain.DecoderBlockSamples {
-		if ctx.Err() != nil {
-			return
+		for i := 0; i < len(block); i += 2 {
+			v := int16(le.Uint16(block[i:]))
+			le.PutUint16(block[i:], uint16(int16(math.Round(float64(v)*gain))))
 		}
-		block := pcm[start:min(start+domain.DecoderBlockSamples, len(pcm))]
-		for i, s := range block {
-			block[i] = int16(math.Round(float64(s) * gain))
+		if _, err := s.file.WriteAt(block, int64(at)); err != nil {
+			return domain.Fail(domain.DiskFull)
 		}
 	}
+	return nil
 }

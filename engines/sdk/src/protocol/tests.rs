@@ -41,11 +41,26 @@ impl Engine for Fake {
             }],
             vocabulary: true,
             detection: true,
+            identify: true,
         }
     }
 
     fn load(_: &Options) -> Result<(Self, Model), Failure> {
         unreachable!()
+    }
+
+    fn identify(
+        &mut self,
+        request: &Request,
+        audio: &mut Audio<'_>,
+    ) -> Result<Option<(String, f32)>, Failure> {
+        audio.read(&mut Vec::new(), audio.remaining())?;
+        assert!(request.settings.is_empty());
+        match self {
+            Self::Invalid => Ok(Some(("fr".into(), f32::NAN))),
+            Self::Silent => Ok(None),
+            _ => Ok(Some((request.languages[0].clone(), 0.75))),
+        }
     }
 
     fn transcribe(
@@ -82,6 +97,7 @@ impl Engine for Fake {
 fn model() -> Model {
     Model {
         languages: vec!["en".into(), "ru".into()],
+        detector_languages: vec!["fr".into(), "en".into()],
         vocabulary: true,
     }
 }
@@ -122,6 +138,68 @@ fn packet(value: Value) -> Vec<u8> {
     let mut bytes = serde_json::to_vec(&value).unwrap();
     bytes.extend(b"\n\x00\x80\x00\x40");
     bytes
+}
+
+#[test]
+fn identify_filters_independently_and_never_emits_text() {
+    let request = json!({"type":"identify","samples":2,"id":"i","languages":["ru","fr"]});
+    let mut data = Vec::new();
+    for (field, invalid) in [
+        ("languages", json!(["ru"])),
+        ("settings", json!({"beam":4})),
+        ("vocabulary", json!(["phrase"])),
+    ] {
+        let mut h = request.clone();
+        h[field] = invalid;
+        data.extend(packet(h));
+    }
+    data.extend(packet(request.clone()));
+    data.extend(packet(header("asr")));
+    let (events, consumed) = exchange(data, Fake::Speech);
+    assert!(consumed);
+    assert_eq!(events[0]["code"], "language_unsupported");
+    assert_eq!(events[1]["code"], "request_invalid");
+    assert_eq!(events[2]["code"], "request_invalid");
+    assert_eq!(
+        events[3],
+        json!({"type":"language","id":"i","language":"fr","confidence":0.75})
+    );
+    assert_eq!(
+        events[4],
+        json!({"type":"done","id":"i","language":"fr","speech":true})
+    );
+    assert_eq!(events[5]["id"], "asr");
+    let (silence, _) = exchange(packet(request.clone()), Fake::Silent);
+    assert_eq!(
+        silence,
+        [json!({"type":"done","id":"i","language":"","speech":false})]
+    );
+    let (invalid, _) = exchange(packet(request), Fake::Invalid);
+    assert_eq!(invalid[0]["code"], "engine_failed");
+}
+
+#[test]
+fn only_detector_workers_can_omit_model_and_refuse_transcription() {
+    let mut desc = Fake::describe();
+    desc.assets = &["vad", "model", "lid"];
+    let parse =
+        |s: &str, desc: &Description| cli::parse(s.split_whitespace().map(Into::into), desc);
+    let detector = "run --protocol 1 --asset vad=v --asset lid=l";
+    assert!(parse(detector, &desc).is_ok());
+    assert!(parse("run --protocol 1 --asset model=m --asset lid=l", &desc).is_err());
+    let mut m = model();
+    m.languages.clear();
+    let validate =
+        |v, d: &Description| serde_json::from_value::<Header>(v).unwrap().validate(d, &m);
+    assert!(validate(header("asr"), &desc).is_err());
+    let request = json!({"type":"identify","samples":2,"id":"i","languages":[]});
+    assert_eq!(
+        validate(request.clone(), &desc).unwrap().languages,
+        ["fr", "en"]
+    );
+    desc.identify = false;
+    assert!(parse(detector, &desc).is_err());
+    assert!(validate(request, &desc).is_err());
 }
 
 #[test]

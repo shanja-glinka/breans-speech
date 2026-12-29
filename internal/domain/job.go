@@ -65,19 +65,19 @@ type Transcript struct {
 	Text             string    `json:"text"`
 	Language         string    `json:"language"`
 	Speech           bool      `json:"speech"`
-	Reason           string    `json:"reason,omitempty"`
+	Reason           string    `json:"-"`
 	Segments         []Segment `json:"segments,omitempty"`
 	ProcessedSeconds float64   `json:"processed_seconds"`
 	DurationSeconds  *float64  `json:"duration_seconds,omitempty"`
 	Truncated        bool      `json:"truncated"`
 	Limit            Coverage  `json:"limit"`
-	LimitSource      string    `json:"limit_source,omitempty"`
+	LimitSource      string    `json:"-"`
 	Models           []string  `json:"models,omitempty"`
 }
 
 // Result initializes coverage from decoded samples rather than header claims.
 func (r Recording) Result(l DurationLimit) Transcript {
-	t := Transcript{ProcessedSeconds: float64(len(r.PCM)) / SampleRate, DurationSeconds: r.DurationSeconds, Truncated: r.Truncated, Limit: Coverage{l.Max.Seconds(), l.Source}}
+	t := Transcript{ProcessedSeconds: float64(r.Samples) / SampleRate, DurationSeconds: r.DurationSeconds, Truncated: r.Truncated, Limit: Coverage{l.Max.Seconds(), l.Source}}
 	if r.Truncated {
 		t.LimitSource = l.Source
 	}

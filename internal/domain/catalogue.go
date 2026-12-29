@@ -8,12 +8,12 @@ type Catalogue struct {
 
 // Model describes capabilities shared by its variants.
 type Model struct {
-	ID, Title, Engine, License, Source string
-	Capabilities                       []string
-	Settings                           map[string]SettingSpec
-	SharedFiles                        []File `json:"shared_files"`
-	Variants                           []Variant
-	Evidence                           map[string]any
+	ID, Kind, Title, Engine, License, Source string
+	Capabilities                             []string
+	Settings                                 map[string]SettingSpec
+	SharedFiles                              []File `json:"shared_files"`
+	Variants                                 []Variant
+	Evidence                                 map[string]any
 }
 
 // SettingSpec describes a catalogue-defined engine setting.

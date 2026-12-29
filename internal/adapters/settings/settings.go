@@ -19,23 +19,9 @@ import (
 type Effective struct {
 	App      app.Config
 	Idle     time.Duration
+	FFmpeg   string
 	Options  domain.Options
 	Settings []ports.Setting
-}
-
-// Home locates the instance without taking a directory from a request.
-func Home() (string, error) {
-	if home := os.Getenv("BREANS_SPEECH_HOME"); home != "" {
-		if !filepath.IsAbs(home) {
-			return "", domain.Fail(domain.SettingInvalid)
-		}
-		return home, nil
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", domain.Fail(domain.SettingInvalid)
-	}
-	return filepath.Join(dir, "breans-speech"), nil
 }
 
 func read(path string, dst any) error {
@@ -187,7 +173,7 @@ func (s schema) resolve(cat domain.Catalogue, p domain.Policy) (Effective, error
 		duration.Source = bound.Source
 	}
 	s["max_seconds"] = duration
-	result := Effective{App: app.Config{Catalogue: cat, Policy: p, Machine: domain.Machine{Memory: memory}, QueueLimit: limit("queue_length")}, Idle: idle, Options: o}
+	result := Effective{App: app.Config{Catalogue: cat, Policy: p, Machine: domain.Machine{Memory: memory}, QueueLimit: limit("queue_length"), MaxDuration: o.Max}, Idle: idle, Options: o, FFmpeg: str("ffmpeg_path")}
 	for _, name := range slices.Sorted(maps.Keys(s)) {
 		result.Settings = append(result.Settings, s[name].Setting)
 	}

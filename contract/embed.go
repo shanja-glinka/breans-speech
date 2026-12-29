@@ -1,5 +1,5 @@
-// Package contract embeds the authoritative error list without interpreting it.
-// It preserves the exact JSON. Domain tests compare every entry.
+// Package contract embeds the HTTP contract and closed error list.
+// It interprets neither. Domain and HTTP tests compare the exact source data.
 package contract
 
 import _ "embed"
@@ -8,3 +8,8 @@ import _ "embed"
 //
 //go:embed errors.json
 var Errors string
+
+// OpenAPI is the local HTTP contract used by route and schema tests.
+//
+//go:embed openapi.yaml
+var OpenAPI string

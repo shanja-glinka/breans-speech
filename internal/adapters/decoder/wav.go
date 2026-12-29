@@ -104,17 +104,21 @@ func (w wave) sample(b []byte) float64 {
 	}
 }
 
-func (w wave) convert(ctx context.Context, file *os.File, limit int) (domain.Recording, error) {
+func (w wave) convert(ctx context.Context, file *os.File, limit int, dst *spool) (domain.Recording, error) {
 	frames := int(w.size) / w.align
 	seconds := float64(frames) / float64(w.rate)
 	total := (frames*domain.SampleRate + w.rate - 1) / w.rate
-	rec := domain.Recording{PCM: make([]int16, 0, min(total, limit)), DurationSeconds: &seconds, Truncated: total > limit}
+	target := min(total, limit)
+	rec := domain.Recording{DurationSeconds: &seconds, Truncated: total > limit}
 	// Clip the source read too. Each output interval overlaps at most one
 	// fractional source frame at its end.
-	remaining := min(frames, (cap(rec.PCM)*w.rate+domain.SampleRate-1)/domain.SampleRate)
+	remaining := min(frames, (target*w.rate+domain.SampleRate-1)/domain.SampleRate)
 	buf := make([]byte, min(remaining, domain.DecoderBlockSamples)*w.align)
 	offset := w.start
 	r := resampler{rate: w.rate}
+	// The slowest native input can emit two output samples per frame.
+	pcm := make([]int16, 0, domain.DecoderBlockSamples*domain.SampleRate/domain.DecoderMinRate)
+	raw := make([]byte, 2*cap(pcm))
 	for remaining > 0 {
 		count := min(remaining, domain.DecoderBlockSamples)
 		block := buf[:count*w.align]
@@ -123,6 +127,7 @@ func (w wave) convert(ctx context.Context, file *os.File, limit int) (domain.Rec
 		}
 		offset += int64(len(block))
 		remaining -= count
+		pcm = pcm[:0:min(cap(pcm), target-dst.samples)]
 		for len(block) > 0 {
 			v := w.sample(block)
 			if w.channels == 2 {
@@ -131,12 +136,18 @@ func (w wave) convert(ctx context.Context, file *os.File, limit int) (domain.Rec
 			if math.IsNaN(v) || math.IsInf(v, 0) {
 				return domain.Recording{}, domain.Fail(domain.AudioUnreadable)
 			}
-			rec.PCM = r.add(rec.PCM, v)
+			pcm = r.add(pcm, v)
 			block = block[w.align:]
 		}
-	}
-	if len(rec.PCM) < cap(rec.PCM) {
-		rec.PCM = append(rec.PCM, quantise(r.sum/float64(r.ticks)))
+		if remaining == 0 && dst.samples+len(pcm) < target {
+			pcm = append(pcm, quantise(r.sum/float64(r.ticks)))
+		}
+		for i, v := range pcm {
+			le.PutUint16(raw[2*i:], uint16(v))
+		}
+		if err := dst.append(raw[:2*len(pcm)]); err != nil {
+			return rec, err
+		}
 	}
 	return rec, nil
 }

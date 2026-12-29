@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/shanja-glinka/breans-speech/internal/domain"
 )
@@ -244,4 +245,84 @@ func (s *Store) Installed(ctx context.Context) (map[domain.Key]bool, error) {
 		}
 	}
 	return ready, failure(ctx, nil)
+}
+
+// Check verifies home writability, available quota and published pack contents.
+// No missing file may trigger a download during diagnosis.
+func (s *Store) Check(ctx context.Context) error {
+	lock, err := s.lock(ctx)
+	if err != nil {
+		return failure(ctx, err)
+	}
+	defer lock.Close()
+	free, err := s.available()
+	if err != nil || free <= 0 {
+		return domain.Fail(domain.DiskFull)
+	}
+	allowed, available := false, false
+	for _, m := range s.cat.Models {
+		if !s.policy.Allows(m) {
+			continue
+		}
+		if m.Kind != "detector" {
+			allowed = true
+			available = available || s.workers[m.Engine].path != ""
+		}
+		for _, v := range m.Variants {
+			key := domain.Key{Model: m.ID, Variant: v.ID}
+			if _, err := os.Lstat(s.marker(key)); os.IsNotExist(err) {
+				continue
+			}
+			w, pins, err := s.files(key)
+			if err != nil {
+				return err
+			}
+			if w.check(ctx) != nil {
+				return domain.Fail(domain.PackCorrupt)
+			}
+			if _, err = s.assets(key, pins); err != nil {
+				return domain.Fail(domain.PackCorrupt)
+			}
+			for _, pin := range pins {
+				path := s.path(pin)
+				if pin.Encoding == "gzip" {
+					if verify(ctx, path+".gz", pin) != nil || s.unpack(ctx, path) != nil {
+						return domain.Fail(domain.PackCorrupt)
+					}
+				} else if verify(ctx, path, pin) != nil {
+					return domain.Fail(domain.PackCorrupt)
+				}
+			}
+		}
+	}
+	if allowed && !available {
+		return domain.Fail(domain.EngineFailed)
+	}
+	return nil
+}
+
+// UpgradeFailure recovers the last failed attempt across standalone exits.
+func (s *Store) UpgradeFailure(key domain.Key) (time.Time, error) {
+	info, err := os.Lstat(s.marker(key) + ".failed")
+	if os.IsNotExist(err) {
+		return time.Time{}, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return time.Time{}, domain.Fail(domain.PackCorrupt)
+	}
+	return info.ModTime(), nil
+}
+
+// RecordUpgradeFailure publishes only a timestamp. A manual install can still
+// proceed while the service avoids automatic retries.
+func (s *Store) RecordUpgradeFailure(key domain.Key, at time.Time) error {
+	f, err := os.CreateTemp(s.dir, ".failure-")
+	if err != nil {
+		return domain.Fail(domain.DiskFull)
+	}
+	defer os.Remove(f.Name())
+	if f.Close() != nil || os.Chtimes(f.Name(), at, at) != nil || os.Rename(f.Name(), s.marker(key)+".failed") != nil {
+		return domain.Fail(domain.DiskFull)
+	}
+	return nil
 }

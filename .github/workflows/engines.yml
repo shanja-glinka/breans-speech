@@ -1,0 +1,129 @@
+name: Engine workers
+
+on:
+  pull_request:
+    paths:
+      - engines/**
+      - catalogue/**
+      - contract/worker-protocol.md
+      - .github/workflows/engines.yml
+  push:
+    branches: ['**']
+    tags: ['engines-v*']
+    paths:
+      - engines/**
+      - catalogue/**
+      - contract/worker-protocol.md
+      - .github/workflows/engines.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-amd64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-amd64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: engines
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test and lint
+        run: |
+          rustup component add clippy
+          cargo test --workspace --locked
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: Build packs and check their contents
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work/engines -e GITHUB_REF -e HOME=/tmp \
+              "quay.io/pypa/manylinux_2_28_$(uname -m)" ./pack-linux.sh "${{ matrix.target }}" > /tmp/catalogue.json
+            sudo chown -R "$(id -u)" target
+            mv /tmp/catalogue.json target/catalogue.json
+          else
+            ./pack.sh "${{ matrix.target }}" > target/catalogue.json
+          fi
+          cat target/catalogue.json
+          python3 check_packs.py target/catalogue.json
+          cargo build --locked --release -p conformance
+      - name: Check startup without AVX2
+        if: matrix.target == 'linux-amd64'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user
+          status=0
+          qemu-x86_64 -cpu Nehalem target/installed/breans-transcribe-cpp run \
+            --protocol 1 --device cpu --memory-cap-mb 1024 \
+            --asset model=missing --asset vad=missing > target/old-cpu.json || status=$?
+          test "$status" -eq 1
+          jq -se 'length == 1 and (.[0] | .type == "error" and .code == "engine_failed"
+            and (.message | contains("AVX2")))' target/old-cpu.json
+      - name: Verify the pinned models and recording
+        run: python3 conformance/fixtures.py
+      - name: Run CPU conformance on the packed executables
+        run: |
+          f=target/fixtures
+          target/release/conformance target/installed/breans-tinyasr \
+            --asset model="$f/en-ru-uk.tzf" --asset lid="$f/tinylid.bin" \
+            --asset vad="$f/silero_vad.onnx" --device cpu --language en "$f/english.wav"
+          recordings=("$f/english.wav")
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            say -v Samantha -o "$f/samantha.wav" --file-format=WAVE --data-format=LEI16@16000 \
+              "The morning train leaves at seven. We should buy our tickets now."
+            recordings+=("$f/samantha.wav")
+          fi
+          target/release/conformance target/installed/breans-transcribe-cpp \
+            --asset model="$f/gigaam-v4-e2e-rnnt-Q8_0.gguf" \
+            --asset vad="$f/silero-vad-v6.2-F32.gguf" --device cpu --language en "${recordings[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engines-${{ matrix.target }}
+          path: engines/target/packs/breans-engine-*
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/engines-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engines-*
+          merge-multiple: true
+          path: packs
+      - name: Publish packs, corresponding source and checksums
+        working-directory: packs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          packs=(breans-engine-*.tar.gz)
+          test "${#packs[@]}" -eq 8
+          workers=(breans-engine-*-"$(git rev-parse HEAD)")
+          test "${#workers[@]}" -eq 8
+          git -C .. archive --prefix=breans-speech/ HEAD | gzip -n > breans-speech-source.tar.gz
+          sha256sum -- *.tar.gz "${workers[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "Each pack includes licences and build instructions in SOURCE.txt." \
+            ./*.tar.gz "${workers[@]}" SHA256SUMS

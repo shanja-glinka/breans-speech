@@ -1,8 +1,8 @@
 package worker
 
 import (
-	"encoding/binary"
 	"encoding/json"
+	"io"
 	"slices"
 	"strconv"
 	"time"
@@ -39,7 +39,7 @@ func (m message) validReady(engine string) bool {
 	}
 	for _, capability := range m.Capabilities {
 		switch capability {
-		case "vocabulary", "language_detection", "punctuation", "timestamps":
+		case "vocabulary", "language_detection", "punctuation", "timestamps", "identify":
 		default:
 			return false
 		}
@@ -87,7 +87,7 @@ func (p *child) read(id string, timeout time.Duration) (message, error) {
 }
 
 func (p *child) header(id string, piece domain.Piece, run domain.Run) ([]byte, error) {
-	if len(piece.PCM) == 0 || (len(piece.PCM)-1)/domain.SampleRate >= p.ready.MaxSeconds ||
+	if piece.PCM == nil || piece.Samples <= 0 || (piece.Samples-1)/domain.SampleRate >= p.ready.MaxSeconds ||
 		len(piece.Vocabulary) > domain.MaxVocabulary || len(piece.Languages) > domain.MaxLanguages {
 		return nil, domain.Fail(domain.RequestInvalid)
 	}
@@ -101,6 +101,16 @@ func (p *child) header(id string, piece domain.Piece, run domain.Run) ([]byte, e
 			return nil, domain.Fail(domain.RequestInvalid)
 		}
 	}
+	if piece.Identify {
+		if !slices.Contains(p.ready.Capabilities, "identify") || !slices.Contains(run.Capabilities, "identify") || piece.Samples > domain.IdentifySamples {
+			return nil, domain.Fail(domain.EngineFailed)
+		}
+		data, err := json.Marshal(map[string]any{"type": "identify", "id": id, "samples": piece.Samples, "languages": append([]string{}, piece.Languages...)})
+		if err != nil {
+			return nil, domain.Fail(domain.RequestInvalid)
+		}
+		return append(data, '\n'), nil
+	}
 	vocab := []string{}
 	if slices.Contains(p.ready.Capabilities, "vocabulary") && slices.Contains(run.Capabilities, "vocabulary") {
 		vocab = append(vocab, piece.Vocabulary...)
@@ -110,7 +120,7 @@ func (p *child) header(id string, piece domain.Piece, run domain.Run) ([]byte, e
 		settings = map[string]int{}
 	}
 	line, err := json.Marshal(map[string]any{
-		"type": "transcribe", "id": id, "samples": len(piece.PCM), "languages": append([]string{}, piece.Languages...),
+		"type": "transcribe", "id": id, "samples": piece.Samples, "languages": append([]string{}, piece.Languages...),
 		"vocabulary": vocab, "settings": settings,
 	})
 	if err != nil || len(line) >= domain.WorkerLineBytes {
@@ -119,14 +129,12 @@ func (p *child) header(id string, piece domain.Piece, run domain.Run) ([]byte, e
 	return append(line, '\n'), nil
 }
 
-func (p *child) write(line []byte, pcm []int16) error {
+func (p *child) write(line []byte, piece domain.Piece) error {
 	if _, err := p.input.Write(line); err != nil {
 		return p.stop(domain.EngineFailed)
 	}
-	for block := range slices.Chunk(pcm, domain.WorkerPCMBlock) {
-		if err := binary.Write(p.input, binary.LittleEndian, block); err != nil {
-			return p.stop(domain.EngineFailed)
-		}
+	if _, err := io.CopyN(p.input, piece.PCM, int64(piece.Samples)*2); err != nil {
+		return p.stop(domain.EngineFailed)
 	}
 	return nil
 }
@@ -140,12 +148,12 @@ func (p *child) recognize(piece domain.Piece, run domain.Run) (domain.Recognitio
 	}
 	// The absolute deadline also covers PCM transfer and cannot be extended
 	// by a worker sending progress without completing the request.
-	deadline := time.AfterFunc(domain.WorkerWindowTimeout(len(piece.PCM)), func() { p.stop(domain.EngineFailed) })
+	deadline := time.AfterFunc(domain.WorkerWindowTimeout(piece.Samples), func() { p.stop(domain.EngineFailed) })
 	defer deadline.Stop()
 	// A broken worker can send an error before draining stdin. Read concurrently
 	// and always join the writer before returning ownership of the PCM.
 	written := make(chan error, 1)
-	go func() { written <- p.write(line, piece.PCM) }()
+	go func() { written <- p.write(line, piece) }()
 	result, err := p.receive(id, piece)
 	if err != nil {
 		cause := p.stop(domain.CodeOf(err))
@@ -162,7 +170,7 @@ func (p *child) recognize(piece domain.Piece, run domain.Run) (domain.Recognitio
 
 func (p *child) receive(id string, piece domain.Piece) (domain.Recognition, error) {
 	var result domain.Recognition
-	duration := float64(len(piece.PCM)) / domain.SampleRate
+	duration := float64(piece.Samples) / domain.SampleRate
 	var end, progress float64
 	remaining := domain.WorkerResponseBytes
 	for remaining > 0 {
@@ -182,7 +190,7 @@ func (p *child) receive(id string, piece domain.Piece) (domain.Recognition, erro
 			}
 			result.Language = *m.Language
 		case "segment":
-			if m.Start == nil || m.End == nil || m.Text == nil || *m.Start < end || *m.End < *m.Start || *m.End > duration {
+			if piece.Identify || m.Start == nil || m.End == nil || m.Text == nil || *m.Start < end || *m.End < *m.Start || *m.End > duration {
 				return domain.Recognition{}, domain.Fail(domain.EngineFailed)
 			}
 			end = *m.End
@@ -196,7 +204,8 @@ func (p *child) receive(id string, piece domain.Piece) (domain.Recognition, erro
 				piece.Progress(progress)
 			}
 		case "done":
-			if m.Speech == nil || *m.Speech != (len(result.Segments) > 0) || m.Language == nil ||
+			if m.Speech == nil || (!piece.Identify && *m.Speech != (len(result.Segments) > 0)) ||
+				(piece.Identify && *m.Speech && result.Language == "") || m.Language == nil ||
 				(*m.Speech || *m.Language != "") && !p.language(m.Language, piece.Languages) ||
 				result.Language != "" && result.Language != *m.Language {
 				return domain.Recognition{}, domain.Fail(domain.EngineFailed)

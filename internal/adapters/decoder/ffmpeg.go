@@ -34,9 +34,12 @@ func ffmpegArgs(limit int, seekable bool) []string {
 	}
 }
 
-func ffmpeg(ctx context.Context, input *os.File, limit int, seekable bool) (domain.Recording, error) {
+func ffmpeg(ctx context.Context, input *os.File, executable string, dst *spool, limit int, seekable bool) (domain.Recording, error) {
 	bad := domain.Fail(domain.AudioUnreadable)
-	path, err := exec.LookPath("ffmpeg")
+	if executable == "" {
+		executable = "ffmpeg"
+	}
+	path, err := exec.LookPath(executable)
 	if err != nil || !filepath.IsAbs(path) {
 		return domain.Recording{}, domain.Fail(domain.DecoderMissing)
 	}
@@ -61,8 +64,8 @@ func ffmpeg(ctx context.Context, input *os.File, limit int, seekable bool) (doma
 	}
 	done := make(chan bool, 1)
 	go func() { done <- watchMemory(child, cmd.Process.Pid, cancel) }()
-	pcm, err := readPCM(out, limit)
-	hit := len(pcm) == limit
+	err = readPCM(out, limit, dst)
+	hit := dst.samples == limit
 	// A broken decoder must not keep writing or block after the sample budget.
 	if hit || err != nil {
 		cancel()
@@ -72,14 +75,17 @@ func ffmpeg(ctx context.Context, input *os.File, limit int, seekable bool) (doma
 	if <-done {
 		return domain.Recording{}, domain.Fail(domain.MemoryLimit)
 	}
-	if err != nil || len(pcm) == 0 || (!hit && exit != nil) {
+	if err != nil {
+		return domain.Recording{}, err
+	}
+	if dst.samples == 0 || (!hit && exit != nil) {
 		return domain.Recording{}, bad
 	}
 	// Without decoding an extra sample, exact EOF at the boundary cannot be
 	// distinguished from a longer stream. Report the conservative coverage.
-	rec := domain.Recording{PCM: pcm, Truncated: hit}
+	rec := domain.Recording{Truncated: hit}
 	if !hit {
-		seconds := float64(len(pcm)) / domain.SampleRate
+		seconds := float64(dst.samples) / domain.SampleRate
 		rec.DurationSeconds = &seconds
 	}
 	return rec, nil
@@ -88,7 +94,7 @@ func ffmpeg(ctx context.Context, input *os.File, limit int, seekable bool) (doma
 // max_alloc only bounds a single allocation. Check the whole process too,
 // failing closed if the OS persistently cannot supply a measurement.
 func watchMemory(ctx context.Context, pid int, stop context.CancelFunc) bool {
-	ticker := time.NewTicker(domain.WorkerSampleInterval)
+	ticker := time.NewTicker(domain.DecoderSampleInterval)
 	defer ticker.Stop()
 	missed := false
 	for {
@@ -106,25 +112,37 @@ func watchMemory(ctx context.Context, pid int, stop context.CancelFunc) bool {
 	}
 }
 
-func readPCM(out io.Reader, limit int) ([]int16, error) {
+func readPCM(out io.Reader, limit int, dst *spool) error {
 	buf := make([]byte, 2*min(limit, domain.DecoderBlockSamples))
-	pcm := make([]int16, 0, len(buf)/2)
-	for len(pcm) < limit {
-		n, err := io.ReadFull(out, buf[:min(len(buf), 2*(limit-len(pcm)))])
+	for dst.samples < limit {
+		n, err := io.ReadFull(out, buf[:min(len(buf), 2*(limit-dst.samples))])
 		if n%2 != 0 || (err != nil && err != io.EOF && err != io.ErrUnexpectedEOF) {
-			return nil, domain.Fail(domain.AudioUnreadable)
+			return domain.Fail(domain.AudioUnreadable)
 		}
-		if len(pcm)+n/2 > cap(pcm) {
-			next := make([]int16, len(pcm), min(2*cap(pcm), limit))
-			copy(next, pcm)
-			pcm = next
-		}
-		for i := 0; i < n; i += 2 {
-			pcm = append(pcm, int16(le.Uint16(buf[i:])))
+		if n > 0 {
+			if e := dst.append(buf[:n]); e != nil {
+				return e
+			}
 		}
 		if err != nil {
 			break
 		}
 	}
-	return pcm, nil
+	return nil
+}
+
+// Check probes the trusted decoder executable without passing it a recording.
+func (d Decoder) Check(ctx context.Context) error {
+	path, err := exec.LookPath(d.FFmpeg)
+	if err != nil || !filepath.IsAbs(path) {
+		return domain.Fail(domain.DecoderMissing)
+	}
+	child, cancel := context.WithTimeout(ctx, domain.HeaderTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(child, path, "-version")
+	cmd.Env = []string{"LC_ALL=C"}
+	if cmd.Run() != nil {
+		return domain.Fail(domain.DecoderMissing)
+	}
+	return nil
 }

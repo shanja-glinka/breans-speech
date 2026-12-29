@@ -3,6 +3,8 @@ package domain
 import "time"
 
 const (
+	// UpgradeRetry prevents repeated failed background downloads on each job.
+	UpgradeRetry = time.Hour
 	// PackExpansionBytes is the built-in safety ceiling for one uncompressed
 	// asset when the catalogue pins only the size on the wire.
 	PackExpansionBytes int64 = 512 * MiB

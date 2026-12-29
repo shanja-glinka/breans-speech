@@ -63,11 +63,11 @@ func TestNativeFormats(t *testing.T) {
 	} {
 		for _, rate := range []int{8000, 16000, 22050, 44100, 48000} {
 			b := riff(rate, 2, tc.bits, tc.tag, bytes.Repeat(tc.frame, rate))
-			rec, err := (Decoder{}).Decode(t.Context(), recording(t, b), budget(domain.SampleRate))
-			if err != nil || rec.Truncated || rec.DurationSeconds == nil || *rec.DurationSeconds != 1 || len(rec.PCM) != domain.SampleRate {
-				t.Fatalf("rate %d bits %d tag %d: %d samples, %v", rate, tc.bits, tc.tag, len(rec.PCM), err)
+			rec, err := (Decoder{Home: t.TempDir()}).Decode(t.Context(), recording(t, b), budget(domain.SampleRate))
+			if err != nil || rec.Truncated || rec.DurationSeconds == nil || *rec.DurationSeconds != 1 || rec.Samples != domain.SampleRate {
+				t.Fatalf("rate %d bits %d tag %d: %d samples, %v", rate, tc.bits, tc.tag, rec.Samples, err)
 			}
-			for _, s := range rec.PCM {
+			for _, s := range samples(t, rec) {
 				if s != -int16(math.Round(domain.DecoderTargetRMS*math.MaxInt16)) {
 					t.Fatal("incorrect stereo mix or gain")
 				}
@@ -80,11 +80,11 @@ func TestWAVStopsBeforeInvalidFloat(t *testing.T) {
 	data := make([]byte, 8)
 	le.PutUint32(data[4:], math.Float32bits(float32(math.NaN())))
 	f := recording(t, riff(domain.SampleRate, 1, 32, 3, data))
-	rec, err := (Decoder{}).Decode(t.Context(), f, budget(1))
-	if err != nil || !rec.Truncated || rec.DurationSeconds == nil || *rec.DurationSeconds != 2.0/domain.SampleRate || len(rec.PCM) != 1 || rec.PCM[0] != 0 {
+	rec, err := (Decoder{Home: t.TempDir()}).Decode(t.Context(), f, budget(1))
+	if err != nil || !rec.Truncated || rec.DurationSeconds == nil || *rec.DurationSeconds != 2.0/domain.SampleRate || rec.Samples != 1 || samples(t, rec)[0] != 0 {
 		t.Fatalf("wrong coverage at budget, %v", err)
 	}
-	_, err = (Decoder{}).Decode(t.Context(), f, budget(2))
+	_, err = (Decoder{Home: t.TempDir()}).Decode(t.Context(), f, budget(2))
 	if domain.CodeOf(err) != domain.AudioUnreadable {
 		t.Fatalf("invalid float: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestBadWAV(t *testing.T) {
 	} {
 		b := bytes.Clone(good)
 		mutate(b)
-		_, err := (Decoder{}).Decode(t.Context(), recording(t, b), budget(10))
+		_, err := (Decoder{Home: t.TempDir()}).Decode(t.Context(), recording(t, b), budget(10))
 		if domain.CodeOf(err) != domain.AudioUnreadable {
 			t.Fatalf("corrupt input: %v", err)
 		}
@@ -113,12 +113,12 @@ func TestFixedGain(t *testing.T) {
 	pcm := make([]int16, domain.DecoderBlockSamples*2)
 	pcm[0] = 100
 	pcm[len(pcm)-1] = 2000
-	normalise(t.Context(), pcm)
+	pcm = normalised(t, pcm)
 	if pcm[0] != 100*domain.DecoderMaxGain || pcm[len(pcm)-1] != 20*pcm[0] {
 		t.Fatal("expected one capped gain across both blocks")
 	}
 	pcm[len(pcm)-1] = math.MinInt16
-	normalise(t.Context(), pcm)
+	pcm = normalised(t, pcm)
 	if pcm[len(pcm)-1] != -math.MaxInt16 {
 		t.Fatal("peak clipped")
 	}
@@ -127,7 +127,7 @@ func TestFixedGain(t *testing.T) {
 func TestCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := (Decoder{}).Decode(ctx, recording(t, []byte("input")), budget(1))
+	_, err := (Decoder{Home: t.TempDir()}).Decode(ctx, recording(t, []byte("input")), budget(1))
 	if domain.CodeOf(err) != domain.Cancelled {
 		t.Fatalf("cancelled decode: %v", err)
 	}

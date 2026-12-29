@@ -5,6 +5,10 @@ import "time"
 // Decoder budgets implement the bounded stream in architecture sections 6 and 9.
 // These are built-in safety defaults, independent of the model's memory budget.
 const (
+	// DecoderSampleInterval protects ffmpeg, which has no private watchdog.
+	DecoderSampleInterval = 50 * time.Millisecond
+	// IdentifySamples is the detector budget from architecture section 6.
+	IdentifySamples = 30 * SampleRate
 	// DecoderTimeout allows ten minutes for the longest batch job to decode.
 	DecoderTimeout = 10 * time.Minute
 	// DecoderMemoryBytes caps ffmpeg RSS at half the small-server budget in section 8.

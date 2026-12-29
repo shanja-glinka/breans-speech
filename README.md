@@ -2,7 +2,11 @@
 
 Speech to text on your own machine, for people, agents and programs. Audio never leaves the computer.
 
-> **Status: before the first release.** The program works from source on macOS. Packages and Linux checks are in progress.
+> **Status: early.** Engines are published for macOS and Linux, both Intel and ARM. The program itself installs with Go:
+>
+> ```sh
+> go install github.com/shanja-glinka/breans-speech/cmd/breans-speech@latest
+> ```
 
 ## Start
 

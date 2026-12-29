@@ -274,6 +274,34 @@ func inspect(ctx context.Context, s *Store, key domain.Key) (domain.Assets, erro
 	return assets, err
 }
 
+func TestRedirectFollowsOnlyTheStorageOfTheOrigin(t *testing.T) {
+	const release = "https://github.com/owner/project/releases/download/v1/worker"
+	const model = "https://huggingface.co/owner/model/resolve/main/model.bin"
+	for _, tc := range []struct {
+		from, to string
+		allowed  bool
+	}{
+		{release, "https://release-assets.githubusercontent.com/file?sig=1", true},
+		{model, "https://cas-bridge.xethub.hf.co/file?sig=1", true},
+		{release, "https://cas-bridge.xethub.hf.co/file", false},
+		{release, "https://githubusercontent.com.example.org/file", false},
+		{release, "https://release-assets.githubusercontent.com:8443/file", false},
+		{release, "http://release-assets.githubusercontent.com/file", false},
+	} {
+		from, err := http.NewRequest(http.MethodGet, tc.from, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		to, err := http.NewRequest(http.MethodGet, tc.to, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := redirect(to, []*http.Request{from}) == nil; got != tc.allowed {
+			t.Errorf("%s to %s: allowed %v, want %v", tc.from, tc.to, got, tc.allowed)
+		}
+	}
+}
+
 func TestLaunchQuotaAndRecovery(t *testing.T) {
 	const weights = "model"
 	s := fixture(t, weights, "", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, weights) })

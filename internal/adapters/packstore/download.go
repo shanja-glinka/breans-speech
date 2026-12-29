@@ -11,6 +11,12 @@ import (
 	"github.com/shanja-glinka/breans-speech/internal/domain"
 )
 
+// storages names the hosts to which a catalogue origin hands its files over with signed addresses.
+var storages = map[string][]string{
+	"huggingface.co": {".hf.co", ".huggingface.co"},
+	"github.com":     {".githubusercontent.com"},
+}
+
 func secure(u *url.URL) bool {
 	return u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
@@ -23,11 +29,12 @@ func redirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Host == origin.Host {
 		return nil
 	}
-	// The embedded Hugging Face resolve URLs delegate to signed CDN URLs.
-	host := req.URL.Hostname()
-	if origin.Host == "huggingface.co" && req.URL.Port() == "" &&
-		(strings.HasSuffix(host, ".hf.co") || strings.HasSuffix(host, ".huggingface.co")) {
-		return nil
+	if req.URL.Port() == "" {
+		for _, storage := range storages[origin.Host] {
+			if strings.HasSuffix(req.URL.Hostname(), storage) {
+				return nil
+			}
+		}
 	}
 	return domain.Fail(domain.DownloadFailed)
 }

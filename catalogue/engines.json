@@ -1,1 +1,162 @@
-[]
+[
+  {
+    "name": "tinyasr",
+    "platform": "darwin/amd64",
+    "protocol": 1,
+    "revision": "420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "license": "GPL-3.0-or-later",
+    "formats": [
+      "tzf",
+      "onnx",
+      "bin"
+    ],
+    "source": "https://github.com/shanja-glinka/breans-speech/tree/420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "build": "engines/pack.sh darwin/amd64",
+    "file": {
+      "name": "breans-engine-tinyasr-0.1.0-darwin-amd64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "asset": "worker",
+      "url": "https://github.com/shanja-glinka/breans-speech/releases/download/engines-v0.1.0/breans-engine-tinyasr-0.1.0-darwin-amd64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "bytes": 1541088,
+      "sha256": "ea1b20f29d6ee28a0f5adf28b9a569374d2ba5d849dd56ca3959ed25684936e3"
+    }
+  },
+  {
+    "name": "tinyasr",
+    "platform": "darwin/arm64",
+    "protocol": 1,
+    "revision": "420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "license": "GPL-3.0-or-later",
+    "formats": [
+      "tzf",
+      "onnx",
+      "bin"
+    ],
+    "source": "https://github.com/shanja-glinka/breans-speech/tree/420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "build": "engines/pack.sh darwin/arm64",
+    "file": {
+      "name": "breans-engine-tinyasr-0.1.0-darwin-arm64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "asset": "worker",
+      "url": "https://github.com/shanja-glinka/breans-speech/releases/download/engines-v0.1.0/breans-engine-tinyasr-0.1.0-darwin-arm64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "bytes": 1230688,
+      "sha256": "165d1fe5ea84960b4ff2cb08adc35aad2cfde6276e74b930504adb86bf17cc9f"
+    }
+  },
+  {
+    "name": "tinyasr",
+    "platform": "linux/amd64",
+    "protocol": 1,
+    "revision": "420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "license": "GPL-3.0-or-later",
+    "formats": [
+      "tzf",
+      "onnx",
+      "bin"
+    ],
+    "source": "https://github.com/shanja-glinka/breans-speech/tree/420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "build": "engines/pack.sh linux/amd64",
+    "file": {
+      "name": "breans-engine-tinyasr-0.1.0-linux-amd64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "asset": "worker",
+      "url": "https://github.com/shanja-glinka/breans-speech/releases/download/engines-v0.1.0/breans-engine-tinyasr-0.1.0-linux-amd64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "bytes": 1778184,
+      "sha256": "eb4752433ee126180f0cab5a733915004ccd8418092c2867a77a7546a97545a0"
+    }
+  },
+  {
+    "name": "tinyasr",
+    "platform": "linux/arm64",
+    "protocol": 1,
+    "revision": "420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "license": "GPL-3.0-or-later",
+    "formats": [
+      "tzf",
+      "onnx",
+      "bin"
+    ],
+    "source": "https://github.com/shanja-glinka/breans-speech/tree/420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "build": "engines/pack.sh linux/arm64",
+    "file": {
+      "name": "breans-engine-tinyasr-0.1.0-linux-arm64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "asset": "worker",
+      "url": "https://github.com/shanja-glinka/breans-speech/releases/download/engines-v0.1.0/breans-engine-tinyasr-0.1.0-linux-arm64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "bytes": 1295488,
+      "sha256": "ae8eb5f5c85065d1c101f88fecc07d9a1535854ff2d71e4e0b11c525b994e8dd"
+    }
+  },
+  {
+    "name": "transcribe-cpp",
+    "platform": "darwin/amd64",
+    "protocol": 1,
+    "revision": "420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "license": "MIT",
+    "formats": [
+      "gguf"
+    ],
+    "source": "https://github.com/shanja-glinka/breans-speech/tree/420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "build": "engines/pack.sh darwin/amd64",
+    "file": {
+      "name": "breans-engine-transcribe-cpp-0.1.0-darwin-amd64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "asset": "worker",
+      "url": "https://github.com/shanja-glinka/breans-speech/releases/download/engines-v0.1.0/breans-engine-transcribe-cpp-0.1.0-darwin-amd64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "bytes": 10588296,
+      "sha256": "e64c85da4d565da13e79c8bdaa65641252d62d81acd85691c6c182bc2634162e"
+    }
+  },
+  {
+    "name": "transcribe-cpp",
+    "platform": "darwin/arm64",
+    "protocol": 1,
+    "revision": "420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "license": "MIT",
+    "formats": [
+      "gguf"
+    ],
+    "source": "https://github.com/shanja-glinka/breans-speech/tree/420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "build": "engines/pack.sh darwin/arm64",
+    "file": {
+      "name": "breans-engine-transcribe-cpp-0.1.0-darwin-arm64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "asset": "worker",
+      "url": "https://github.com/shanja-glinka/breans-speech/releases/download/engines-v0.1.0/breans-engine-transcribe-cpp-0.1.0-darwin-arm64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "bytes": 9609056,
+      "sha256": "a7b4b90462a36485aaec515638770c0debc0ad5621c7dabfc368e54d0c065956"
+    }
+  },
+  {
+    "name": "transcribe-cpp",
+    "platform": "linux/amd64",
+    "protocol": 1,
+    "revision": "420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "license": "MIT",
+    "formats": [
+      "gguf"
+    ],
+    "source": "https://github.com/shanja-glinka/breans-speech/tree/420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "build": "engines/pack.sh linux/amd64",
+    "file": {
+      "name": "breans-engine-transcribe-cpp-0.1.0-linux-amd64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "asset": "worker",
+      "url": "https://github.com/shanja-glinka/breans-speech/releases/download/engines-v0.1.0/breans-engine-transcribe-cpp-0.1.0-linux-amd64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "bytes": 5147616,
+      "sha256": "b9b6919b62b42b26266b52d7e35e12e459d4a37ddcc37028872bba9a59ef165d"
+    }
+  },
+  {
+    "name": "transcribe-cpp",
+    "platform": "linux/arm64",
+    "protocol": 1,
+    "revision": "420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "license": "MIT",
+    "formats": [
+      "gguf"
+    ],
+    "source": "https://github.com/shanja-glinka/breans-speech/tree/420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+    "build": "engines/pack.sh linux/arm64",
+    "file": {
+      "name": "breans-engine-transcribe-cpp-0.1.0-linux-arm64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "asset": "worker",
+      "url": "https://github.com/shanja-glinka/breans-speech/releases/download/engines-v0.1.0/breans-engine-transcribe-cpp-0.1.0-linux-arm64-420ade9e8cc488b5b7570a5a2f52dbd630075c0c",
+      "bytes": 4135416,
+      "sha256": "3560982a5622caa49edab767c79dec5edb5ad2e45f5617fd6bcc011c49268e00"
+    }
+  }
+]

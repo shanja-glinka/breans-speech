@@ -1,0 +1,22 @@
+[workspace]
+# A literal member prefix also enrolls its vendored path dependencies in Cargo.
+members = ["sdk", "tinyasr*", "transcribe-cpp", "conformance"]
+exclude = ["tinyasr/vendor/tinyasr"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+
+[workspace.dependencies]
+breans-worker = { path = "sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

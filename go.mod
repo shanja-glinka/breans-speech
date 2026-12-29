@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/BurntSushi/toml v1.5.0
-	github.com/modelcontextprotocol/go-sdk v1.9.1
+	github.com/modelcontextprotocol/go-sdk v1.7.0
 	golang.org/x/sys v0.49.0
 )
 

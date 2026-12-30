@@ -15,7 +15,9 @@ const (
 	DefaultIdle = 5 * time.Minute
 	// DefaultMemoryMB is the worker ceiling in the section 8 example.
 	DefaultMemoryMB = 1024
-	// DefaultQueue bounds pending file descriptors while one job runs.
+	// MaxWorkers caps the number of simultaneous decoders and resident engines per instance.
+	MaxWorkers = 32
+	// DefaultQueue bounds pending file descriptors independently of running jobs.
 	DefaultQueue = 32
 	// MaxQueue prevents an operator error from exhausting the descriptor table.
 	MaxQueue = 512

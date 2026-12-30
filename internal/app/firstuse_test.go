@@ -98,7 +98,7 @@ func TestFirstUse(t *testing.T) {
 				opts.Languages = []string{"ru"}
 				f.release, f.ready = make(chan struct{}), make(chan struct{})
 			}
-			s, err := app.New(app.Config{Catalogue: cat, Policy: policy, Machine: domain.Machine{Memory: domain.Limit{Max: 1024}}, QueueLimit: domain.Limit{Max: 1}, Results: storage, Packs: f, Decoder: f, Worker: f})
+			s, err := app.New(app.Config{Catalogue: cat, Policy: policy, Machine: domain.Machine{Memory: domain.Limit{Max: 1024}}, QueueLimit: domain.Limit{Max: 1}, Results: storage, Packs: f, Decoder: f, Workers: []app.Worker{f}})
 			if err != nil {
 				t.Fatal(err)
 			}

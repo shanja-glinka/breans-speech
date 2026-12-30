@@ -16,7 +16,10 @@ import (
 )
 
 // Client is safe for concurrent jobs. Close it to release idle connections.
-type Client struct{ http *http.Client }
+type Client struct {
+	http    *http.Client
+	managed bool
+}
 
 // Close releases pooled connections without stopping other clients' work.
 func (c *Client) Close() { c.http.CloseIdleConnections() }
@@ -35,6 +38,18 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, co
 		req.Header.Set("Content-Type", contentType)
 	}
 	resp, err := c.http.Do(req)
+	// Reopen a broken managed tunnel only for safe reads. A lost POST
+	// response can mean a job already exists on the other side.
+	if c.managed && method == http.MethodGet {
+		for delay := domain.ReconnectDelay; err != nil && delay <= domain.MaxReconnectDelay; delay *= 2 {
+			select {
+			case <-ctx.Done():
+				return fail(domain.Cancelled)
+			case <-time.After(delay):
+			}
+			resp, err = c.http.Do(req.Clone(ctx))
+		}
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return fail(domain.Cancelled)

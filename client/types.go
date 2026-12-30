@@ -79,6 +79,8 @@ type Limit struct {
 type Status struct {
 	Version        string           `json:"version"`
 	Ready          bool             `json:"ready"`
+	Workers        int              `json:"workers"`
+	Active         int              `json:"active"`
 	Queue          int              `json:"queue"`
 	Limits         map[string]Limit `json:"limits"`
 	Models         []Model          `json:"models"`

@@ -51,6 +51,7 @@ An empty model or variant allows automatic selection. An empty language list ena
 | `use` | enum | `recording` | recording \| dictation \| voice_message | Select a trusted duration and priority. |
 | `variant` | string | `""` | Nonempty string | Restrict selection to one variant ID. |
 | `vocabulary` | list | `[]` | up to 200 phrases of 80 characters | Supply phrases as spelling hints. |
+| `workers` | integer | `1` | 1..32 | Number of parallel recognition processes. Memory limits apply to each. |
 
 ## Policy
 

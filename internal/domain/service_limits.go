@@ -17,6 +17,10 @@ const (
 	WriteTimeout = time.Minute
 	// PollMax comes from the OpenAPI wait_ms maximum.
 	PollMax = 30 * time.Second
+	// ReconnectDelay backs off after a failed read on a managed tunnel.
+	ReconnectDelay = 250 * time.Millisecond
+	// MaxReconnectDelay caps the retry sequence at four reads.
+	MaxReconnectDelay = 2 * time.Second
 	// ProgressPoll bounds the time between client progress snapshots.
 	ProgressPoll = time.Second
 	// IdleExit is the standalone quiet interval from the worker default.

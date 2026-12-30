@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -241,4 +242,28 @@ func beginStop(ctx context.Context, home, path string) (os.FileInfo, error) {
 		}
 	}
 	return nil, fail(domain.ServiceUnavailable)
+}
+
+// Attach connects to a managed Unix socket owned by this user. It never
+// starts, drains or replaces a service. A tunnel must authenticate its peer.
+func Attach(ctx context.Context, path, version string) (*Client, error) {
+	if !filepath.IsAbs(path) || parseVersion(version) == nil {
+		return nil, fail(domain.SettingInvalid)
+	}
+	c := localClient(path)
+	c.managed = true
+	wait, cancel := context.WithTimeout(ctx, domain.StartTimeout)
+	defer cancel()
+	status, err := c.Status(wait)
+	if err == nil && status.Version != version {
+		err = fail(domain.VersionConflict)
+	}
+	if err == nil && (status.Draining || !status.Ready) {
+		err = fail(domain.ServiceUnavailable)
+	}
+	if err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
 }

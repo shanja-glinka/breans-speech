@@ -145,7 +145,9 @@ components:
       properties:
         version: { type: string }
         ready: { type: boolean }
-        queue: { type: integer }
+        queue: { type: integer, description: Waiting jobs }
+        workers: { type: integer, description: Configured recognition slots }
+        active: { type: integer, description: Slots occupied through result publication }
         draining: { type: boolean }
         pending_results: { type: integer, description: Finished jobs that nobody has confirmed yet }
         installing: { type: string, description: The model that is being installed in the background }

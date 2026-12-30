@@ -16,12 +16,13 @@ import (
 
 // Effective separates instance configuration from per-transcription options.
 type Effective struct {
-	Digest   [sha256.Size]byte
-	App      app.Config
-	Idle     time.Duration
-	FFmpeg   string
-	Options  domain.Options
-	Settings []ports.Setting
+	WorkerCount int
+	Digest      [sha256.Size]byte
+	App         app.Config
+	Idle        time.Duration
+	FFmpeg      string
+	Options     domain.Options
+	Settings    []ports.Setting
 }
 
 func decode(data []byte, dst any) error {
@@ -172,7 +173,7 @@ func (s schema) resolve(cat domain.Catalogue, p domain.Policy) (Effective, error
 		duration.Source = bound.Source
 	}
 	s["max_seconds"] = duration
-	result := Effective{App: app.Config{Catalogue: cat, Policy: p, Machine: domain.Machine{Memory: memory}, QueueLimit: limit("queue_length"), MaxDuration: o.Max}, Idle: idle, Options: o, FFmpeg: str("ffmpeg_path")}
+	result := Effective{WorkerCount: s["workers"].Value.(int), App: app.Config{Catalogue: cat, Policy: p, Machine: domain.Machine{Memory: memory}, QueueLimit: limit("queue_length"), MaxDuration: o.Max}, Idle: idle, Options: o, FFmpeg: str("ffmpeg_path")}
 	for _, name := range slices.Sorted(maps.Keys(s)) {
 		result.Settings = append(result.Settings, s[name].Setting)
 	}

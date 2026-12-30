@@ -32,7 +32,35 @@ Measured with TinyASR on two cores of a 2014 Xeon at the lowest priority:
 | 15 seconds | 3 seconds | 90 MB |
 | 208 seconds | 29 to 41 seconds | 130 MB |
 
-One recording is processed at a time. Dictation goes first, then voice messages, then long files.
+The default is one worker. For a server, set `workers = 3` and `queue_length = 12` in `settings.toml`, or use the corresponding environment variables. Each free worker takes the next job. Dictation goes first, then voice messages, then long files. Within each class the oldest goes first. A full queue rejects new work with HTTP 429. Identical audio with identical options can still join work in progress.
+
+Budget for one memory cap per worker plus decoders, mapped files and the service. Start small and bound the whole service with your supervisor. Check `active`, `workers` and `queue` at `GET /v1/status`. Stop the standalone service before switching modes.
+
+## Private server over SSH
+
+Run as a dedicated account. Install the packs with downloads enabled, stop the local service, then apply the policy above. For long recordings omit the example 300-second ceiling. Supervise the following command with automatic restart:
+
+```sh
+BREANS_SPEECH_HOME=/var/lib/speech BREANS_SPEECH_WORKERS=3 \
+  breans-speech serve --idle-exit 0 --inference-only
+```
+
+This mode allows status, transcription and individual job operations. It blocks settings, model management, diagnostics and remote drain. Stop it through the supervisor once active jobs, waiting jobs and pending results are zero. Keep the socket private. Anyone with access belongs to the same trust domain.
+
+For a Linux client with OpenSSH and socat, restrict a dedicated public key on the server to this forced command in `authorized_keys`:
+
+```text
+restrict,command="/usr/bin/socat STDIO UNIX-CONNECT:/var/lib/speech/service.sock" ssh-ed25519 PUBLIC_KEY
+```
+
+On the client, configure an SSH alias `speech-host` for that account with its dedicated identity, `IdentitiesOnly yes`, `BatchMode yes`, `StrictHostKeyChecking yes`, a verified host key, `ConnectTimeout 5`, `ServerAliveInterval 5` and `ServerAliveCountMax 2`. For connection reuse set `ControlMaster auto`, a private `ControlPath` and `ControlPersist 60`. Run the listener as the client user in a private directory with a supervisor:
+
+```sh
+umask 077
+socat UNIX-LISTEN:recognition.sock,unlink-early,fork,mode=0600 EXEC:'ssh -T speech-host'
+```
+
+Point curl at that socket or use `client.Attach(ctx, absoluteSocketPath, serverVersion)` with the exact version reported by the server. Each new connection can restore the SSH session. The Go client retries interrupted reads with bounded backoff. It never starts a local engine or replays an upload automatically. A service restart preserves finished results until confirmation or expiry. Unfinished work can fail.
 
 ## Settings
 

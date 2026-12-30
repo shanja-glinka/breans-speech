@@ -67,7 +67,7 @@ func (s *Service) Busy() bool {
 	q := &s.queue
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.active != nil || len(q.pending) > 0 || s.upgrades.status() != ""
+	return q.active > 0 || len(q.pending) > 0 || s.upgrades.status() != ""
 }
 
 func (s *Service) installUpgrade(ctx context.Context, key domain.Key) error {

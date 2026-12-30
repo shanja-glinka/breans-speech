@@ -1,6 +1,6 @@
 # breans-speech
 
-Speech to text on your own machine, for people, agents and programs. Audio never leaves the computer.
+Speech to text on your own machine, for people, agents and programs. Audio stays local by default. You can also run a private recognition server.
 
 > **Status: early.** Engines are published for macOS and Linux, both Intel and ARM. The program itself installs with Go:
 >
@@ -17,6 +17,16 @@ breans-speech transcribe note.wav
 The first run downloads a small model, so you get text in seconds. A larger and more accurate one follows in the background.
 
 Formats other than WAV need [ffmpeg](https://ffmpeg.org) on the computer.
+
+## Share a private server
+
+After installing your models, start a persistent instance with three independent workers:
+
+```sh
+BREANS_SPEECH_WORKERS=3 breans-speech serve --idle-exit 0 --inference-only
+```
+
+Connect through the private Unix socket. See [server setup](docs/OPERATIONS.md) for sizing, a restricted SSH tunnel and automatic recovery.
 
 ## Give it to an agent
 

@@ -187,6 +187,7 @@ func Serve(ctx context.Context, config ports.ServeConfig, open func() (ports.Ins
 	}
 	defer local.Close()
 	a := newAPI(config.Home, in)
+	a.inferenceOnly = config.InferenceOnly
 	var life lifetime
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()

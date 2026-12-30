@@ -16,11 +16,12 @@ import (
 )
 
 type api struct {
-	home     string
-	instance ports.Instance
-	draining atomic.Bool
-	active   atomic.Int64
-	mux      *http.ServeMux
+	home          string
+	instance      ports.Instance
+	draining      atomic.Bool
+	active        atomic.Int64
+	inferenceOnly bool
+	mux           *http.ServeMux
 }
 
 type route struct {
@@ -62,6 +63,11 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, pattern := a.mux.Handler(r)
 	poll := pattern == "GET /v1/jobs/{id}"
 	upload := pattern == "POST /v1/jobs" || pattern == "POST /v1/audio/transcriptions"
+	// Match the router's canonical method and pattern, including escaped paths.
+	if a.inferenceOnly && !upload && !poll && pattern != "GET /v1/status" && pattern != "DELETE /v1/jobs/{id}" && pattern != "POST /v1/jobs/{id}/confirm" {
+		problem(w, domain.Fail(domain.PolicyDenied))
+		return
+	}
 	if upload && r.ContentLength > domain.BodyBytes {
 		respond(w, http.StatusRequestEntityTooLarge, domain.Fail(domain.RequestInvalid))
 		return

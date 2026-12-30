@@ -34,4 +34,5 @@ type ServeConfig struct {
 	Home           string
 	IdleExit       time.Duration
 	TCP, TokenFile string
+	InferenceOnly  bool
 }

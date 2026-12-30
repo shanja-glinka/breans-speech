@@ -73,7 +73,7 @@ func (s *Service) process(f *flight) (domain.Transcript, error) {
 		// Restart from sample zero after failure. Never combine a failed prefix
 		// with a complete second recognition.
 		current := result
-		err = c.Worker.Run(f.ctx, run, func(maxSeconds int, recognize domain.Recognize) error {
+		err = f.worker.Run(f.ctx, run, func(maxSeconds int, recognize domain.Recognize) error {
 			return s.recognize(f, recording, plan, maxSeconds, recognize, &current)
 		})
 		if err == nil {
@@ -208,7 +208,7 @@ func (s *Service) detect(f *flight, r domain.Recording, installed map[domain.Key
 			}
 			run := domain.Run{Key: key, Engine: m.Engine, Device: "auto", MemoryMB: cap, Class: f.class, Capabilities: m.Capabilities}
 			var lang string
-			err := c.Worker.Run(f.ctx, run, func(seconds int, send domain.Recognize) error {
+			err := f.worker.Run(f.ctx, run, func(seconds int, send domain.Recognize) error {
 				// Skip leading digital silence only for identification. Recognition
 				// always receives the entire timeline.
 				n := min(domain.IdentifySamples, r.Samples-r.FirstSignal, min(seconds, domain.IdentifySamples/domain.SampleRate)*domain.SampleRate)

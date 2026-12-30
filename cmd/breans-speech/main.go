@@ -67,17 +67,26 @@ func openInstance(home string, cat domain.Catalogue) (ports.Instance, error) {
 		return ports.Instance{}, err
 	}
 	packs := packstore.New(home, cat, config.App.Policy)
-	supervisor := worker.New(packs, config.Idle)
+	supervisors := make([]*worker.Supervisor, config.WorkerCount)
+	for i := range supervisors {
+		supervisors[i] = worker.New(packs, config.Idle)
+		config.App.Workers = append(config.App.Workers, supervisors[i])
+	}
 	config.App.Version = version
 	config.App.Results = store
 	config.App.Packs = packs
 	config.App.Decoder = decoder.Decoder{Home: home, FFmpeg: config.FFmpeg}
-	config.App.Worker = supervisor
+
 	service, err := app.New(config.App)
 	if err != nil {
 		return ports.Instance{}, err
 	}
 	return ports.Instance{Service: service, Options: config.Options, Settings: config.Settings, Pending: store.Pending, ConfigDigest: config.Digest,
 		Diagnose: service.Diagnose,
-		Close:    func() { service.Close(); supervisor.Close() }}, nil
+		Close: func() {
+			service.Close()
+			for _, supervisor := range supervisors {
+				_ = supervisor.Close()
+			}
+		}}, nil
 }

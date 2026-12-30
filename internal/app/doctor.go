@@ -38,7 +38,7 @@ func (s *Service) Diagnose(ctx context.Context) []domain.Code {
 		}
 		checked[model.Engine] = true
 		run := domain.Run{Key: key, Engine: model.Engine, MemoryMB: int(status.Memory.Max), Device: "auto"}
-		err := s.config.Worker.Run(ctx, run, func(int, domain.Recognize) error { return nil })
+		err := s.config.Workers[0].Run(ctx, run, func(int, domain.Recognize) error { return nil })
 		if err != nil {
 			problems = append(problems, domain.CodeOf(err))
 		}

@@ -27,7 +27,7 @@ breans-speech models list
 breans-speech models install MODEL [--variant ID] [--language CODE]
 breans-speech models remove MODEL [--variant ID]
 breans-speech settings explain
-breans-speech serve [--idle-exit DURATION] [--tcp ADDRESS --token-file FILE]
+breans-speech serve [--inference-only] [--idle-exit DURATION] [--tcp ADDRESS --token-file FILE]
 breans-speech mcp [--allow-dir DIR]... [--wait DURATION]
 breans-speech doctor
 breans-speech stop
@@ -233,6 +233,7 @@ func process(ctx context.Context, args []string, diag io.Writer, cmd Commands) i
 	var dirs []string
 	var wait time.Duration
 	if c.name == "serve" {
+		set.BoolVar(&config.InferenceOnly, "inference-only", false, "")
 		set.DurationVar(&config.IdleExit, "idle-exit", domain.IdleExit, "")
 		set.StringVar(&config.TCP, "tcp", "", "")
 		set.StringVar(&config.TokenFile, "token-file", "", "")

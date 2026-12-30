@@ -24,11 +24,12 @@ func TestLayers(t *testing.T) {
 	}
 	home := t.TempDir()
 	def, err := Load(home, c, nil)
-	if err != nil || def.App.Policy.AllowOverride || def.Options.Models["tinyasr"].Settings["beam"] != 4 {
+	if err != nil || def.WorkerCount != 1 || def.App.Policy.AllowOverride || def.Options.Models["tinyasr"].Settings["beam"] != 4 {
 		t.Fatal("incorrect defaults", err)
 	}
 	put(t, home, "settings", `profile = "fast"
 language = ["ru", "en"]
+workers = 3
 memory_cap_mb = 800
 idle_unload = "2m"
 vocabulary = ["first", "second"]
@@ -48,7 +49,7 @@ allow_downloads = false`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Options.Profile != "accurate" || got.Idle != 2*time.Minute || got.Options.Max != 2250*time.Millisecond || got.App.Machine.Memory.Max != 500 || got.App.Policy.Downloads ||
+	if got.WorkerCount != 3 || got.Options.Profile != "accurate" || got.Idle != 2*time.Minute || got.Options.Max != 2250*time.Millisecond || got.App.Machine.Memory.Max != 500 || got.App.Policy.Downloads ||
 		got.Options.Models["tinyasr"].Settings["beam"] != 5 || got.Options.Models["gigaam-v4-ru-en"].Variant != "q4" || len(got.Options.Languages) != 2 {
 		t.Fatal("layers not applied")
 	}
@@ -86,7 +87,7 @@ func TestInvalidFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct{ name, data string }{
-		{"settings", "typo=4"}, {"settings", "queue_length=-1"}, {"settings", "queue_length='1'"}, {"settings", "profile='unknown'"},
+		{"settings", "workers=0"}, {"settings", "workers=33"}, {"settings", "typo=4"}, {"settings", "queue_length=-1"}, {"settings", "queue_length='1'"}, {"settings", "profile='unknown'"},
 		{"policy", "allow_override=true"}, {"policy", "max_seconds=-1"}, {"policy", "[malformed"},
 	} {
 		home := t.TempDir()

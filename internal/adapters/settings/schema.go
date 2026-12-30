@@ -53,6 +53,7 @@ func declarations(cat domain.Catalogue) map[string]declaration {
 		lang, vocab, idle, seconds,
 		field("ffmpeg_path", "string", "ffmpeg", "Set the ffmpeg executable for compressed audio.", false),
 		integer("memory_cap_mb", domain.DefaultMemoryMB, 1, domain.MaxMemoryMB, "Limit private worker memory in MiB."),
+		integer("workers", 1, 1, domain.MaxWorkers, "Number of parallel recognition processes. Memory limits apply to each."),
 		integer("queue_length", domain.DefaultQueue, 1, domain.MaxQueue, "Bound the number of waiting jobs."),
 		field("model", "string", "", "Restrict selection to one model ID.", true),
 		field("variant", "string", "", "Restrict selection to one variant ID.", true),

@@ -46,7 +46,7 @@ func (f *fake) Run(ctx context.Context, r domain.Run, fn func(int, domain.Recogn
 	return f.run(ctx, r, fn)
 }
 
-func service(t *testing.T, f *fake, capacity int64, now func() time.Time) *app.Service {
+func service(t *testing.T, f *fake, capacity int64, now func() time.Time, extra ...app.Worker) *app.Service {
 	t.Helper()
 	c, err := catalogue.Load()
 	if err != nil {
@@ -58,7 +58,7 @@ func service(t *testing.T, f *fake, capacity int64, now func() time.Time) *app.S
 	}
 	svc, err := app.New(app.Config{Catalogue: c, Policy: domain.Policy{Downloads: true, MemoryMB: 600},
 		Machine: domain.Machine{Memory: domain.Limit{Max: 1024}}, QueueLimit: domain.Limit{Max: capacity}, Now: now,
-		Decoder: f, Packs: f, Worker: f, Results: storage})
+		Decoder: f, Packs: f, Workers: append([]app.Worker{f}, extra...), Results: storage})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestLateWaitAfterStoreFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &fake{silent: true}
-	svc, err := app.New(app.Config{QueueLimit: domain.Limit{Max: 1}, Results: fullDisk{store}, Decoder: f})
+	svc, err := app.New(app.Config{QueueLimit: domain.Limit{Max: 1}, Results: fullDisk{store}, Workers: []app.Worker{f}, Decoder: f})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,6 +254,67 @@ func TestLateWaitAfterStoreFailure(t *testing.T) {
 	for range 2 {
 		if _, err := svc.Wait(t.Context(), id); domain.CodeOf(err) != domain.DiskFull {
 			t.Fatal("lost publication error", err)
+		}
+	}
+}
+
+func TestParallelQueue(t *testing.T) {
+	type event struct {
+		slot  int
+		class domain.Class
+	}
+	started := make(chan event, 4)
+	release := make(chan struct{})
+	slot := func(n int) *fake {
+		return &fake{run: func(ctx context.Context, r domain.Run, fn func(int, domain.Recognize) error) error {
+			started <- event{n, r.Class}
+			select {
+			case <-ctx.Done():
+				return domain.Fail(domain.Cancelled)
+			case <-release:
+			}
+			return fn(30, func(domain.Piece) (domain.Recognition, error) { return domain.Recognition{}, nil })
+		}}
+	}
+	next := func() event {
+		select {
+		case e := <-started:
+			return e
+		case <-time.After(5 * time.Second):
+			t.Fatal("no worker started")
+			return event{}
+		}
+	}
+	s := service(t, slot(1), 2, nil, slot(2))
+	first := submit(t, s, "a", domain.Options{})
+	a := next()
+	other := submit(t, s, "b", domain.Options{})
+	b := next()
+	if a.slot == b.slot {
+		t.Fatal("two jobs on one worker")
+	}
+	shared := submit(t, s, "b", domain.Options{})
+	last := submit(t, s, "c", domain.Options{})
+	urgent := submit(t, s, "d", domain.Options{Use: "dictation"})
+	if st, err := s.Status(t.Context()); err != nil || st.Active != 2 || st.Workers != 2 || st.Queue != 2 {
+		t.Fatal(st, err)
+	}
+	if _, err := s.Transcribe(t.Context(), input(t, "e"), domain.Options{}); domain.CodeOf(err) != domain.QueueFull {
+		t.Fatal(err)
+	}
+	if s.Leave(other) != nil || s.Leave(first) != nil {
+		t.Fatal("cancellation failed")
+	}
+	if got := next(); got != (event{a.slot, domain.Interactive}) {
+		t.Fatal(got)
+	}
+	if j, err := s.Job(last); err != nil || j.Position != 1 {
+		t.Fatal(j, err)
+	}
+	close(release)
+	for _, id := range []string{urgent, shared, last} {
+		if j := wait(t, s, id); j.State != domain.Succeeded {
+			t.Fatal(j.State)
 		}
 	}
 }

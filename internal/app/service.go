@@ -46,12 +46,12 @@ type Config struct {
 	Version     string
 	Decoder     Decoder
 	Packs       Packs
-	Worker      Worker
+	Workers     []Worker
 	Results     Results
 	Now         func() time.Time
 }
 
-// Service serializes recognition and shares the same policy with pack operations.
+// Service schedules recognition and shares the same policy with pack operations.
 type Service struct {
 	config   Config
 	queue    queue
@@ -63,7 +63,7 @@ func New(c Config) (*Service, error) {
 	if c.Now == nil {
 		c.Now = time.Now
 	}
-	if c.QueueLimit.Max < 1 || c.QueueLimit.Max > domain.MaxQueue {
+	if len(c.Workers) < 1 || len(c.Workers) > domain.MaxWorkers || c.QueueLimit.Max < 1 || c.QueueLimit.Max > domain.MaxQueue {
 		return nil, domain.Fail(domain.SettingInvalid)
 	}
 	next, err := c.Results.Sweep(c.Now())
@@ -71,7 +71,7 @@ func New(c Config) (*Service, error) {
 		return nil, err
 	}
 	s := &Service{config: c}
-	s.queue.init()
+	s.queue.init(c.Workers)
 	s.upgrades.init()
 	s.queue.mu.Lock()
 	s.armLocked(next)
@@ -140,6 +140,8 @@ type Status struct {
 	PendingResults int                        `json:"pending_results"`
 	Ready          bool                       `json:"ready"`
 	Version        string                     `json:"version"`
+	Workers        int                        `json:"workers"`
+	Active         int                        `json:"active"`
 	Queue          int                        `json:"queue"`
 	Limits         map[string]domain.Coverage `json:"limits"`
 	Memory         domain.Limit               `json:"-"`
@@ -155,7 +157,8 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	result := Status{Version: c.Version, Queue: s.queue.depth(), QueueLimit: c.QueueLimit, Memory: c.Policy.Cap(c.Machine.Memory), Limits: map[string]domain.Coverage{}, Disk: domain.Limit{Max: c.Policy.DiskBytes, Source: "policy"}}
+	waiting, active := s.queue.load()
+	result := Status{Version: c.Version, Queue: waiting, Active: active, Workers: len(c.Workers), QueueLimit: c.QueueLimit, Memory: c.Policy.Cap(c.Machine.Memory), Limits: map[string]domain.Coverage{}, Disk: domain.Limit{Max: c.Policy.DiskBytes, Source: "policy"}}
 	for _, use := range []string{"dictation", "voice_message", "recording"} {
 		_, l, _ := domain.Usage(use)
 		l = l.Effective(c.Policy, c.MaxDuration)

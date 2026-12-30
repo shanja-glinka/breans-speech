@@ -1,6 +1,6 @@
 # breans-speech architecture
 
-Status: draft for the owner's approval, 29 December 2026. One independent review was applied. No product code exists yet. This text moves to the public repository as `docs/ARCHITECTURE.md`, so it names no private systems.
+Updated 30 December 2026 for private servers.
 
 breans-speech turns speech into text on the machine where it runs. People use it from a terminal, agents use it through MCP, programs use it through a local API. It also ships inside other products, which embed it as a separate program.
 
@@ -121,7 +121,7 @@ A recording passes through these stages, each a separate function with its own t
 7. **Recognise** in a worker.
 8. **Assemble** segments and record coverage.
 
-**Queue.** It is bounded and has three classes: `interactive` (dictation), `message`, `batch` (long files). One worker job runs at a time by default. When the queue is full, the caller gets `queue_full` at once.
+**Queue.** It is bounded and has three classes: `interactive` (dictation), `message`, `batch` (long files). One worker job runs at a time by default. On a private server, set `workers` to allocate independent supervisors. The first free slot takes the highest-priority waiting job, FIFO among equals. Sharing the queue avoids stranding short jobs behind a busy worker. Each slot stays reserved from decode through result publication. The memory cap applies per worker, so operators also limit the whole service. Clients can connect to a private socket over an authenticated tunnel. With `serve --inference-only`, only status, transcription and individual job operations are available. The host owns authentication and transport. All clients on one instance belong to a single trust domain. When the queue is full, the caller gets `queue_full` at once.
 
 **Repeated requests.** The key is the digest of the audio and of the options that change the result. A second identical request joins the running job. Cancelling removes one subscriber, and the work stops when the last one leaves.
 

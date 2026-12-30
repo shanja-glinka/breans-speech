@@ -153,7 +153,9 @@ Required fields are marked in bold. Arrays list their item type.
 |---|---|
 | `version` | string |
 | `ready` | boolean |
-| `queue` | integer |
+| `queue` | integer. Waiting jobs |
+| `workers` | integer. Configured recognition slots |
+| `active` | integer. Slots occupied through result publication |
 | `draining` | boolean |
 | `pending_results` | integer. Finished jobs that nobody has confirmed yet |
 | `installing` | string. The model that is being installed in the background |

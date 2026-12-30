@@ -18,6 +18,7 @@ import (
 type digest [sha256.Size]byte
 
 type flight struct {
+	worker      Worker
 	key         digest
 	class       domain.Class
 	input       *os.File
@@ -47,7 +48,8 @@ type queue struct {
 	failures    map[string]writeFailure
 	mu          sync.Mutex
 	closed      bool
-	active      *flight
+	active      int
+	free        []Worker
 	pending     []*flight
 	flights     map[digest]*flight
 	subscribers map[string]*subscription
@@ -56,16 +58,17 @@ type queue struct {
 	next        time.Time
 }
 
-func (q *queue) init() {
+func (q *queue) init(workers []Worker) {
+	q.free = slices.Clone(workers)
 	q.failures = make(map[string]writeFailure)
 	q.flights = make(map[digest]*flight)
 	q.subscribers = make(map[string]*subscription)
 }
 
-func (q *queue) depth() int {
+func (q *queue) load() (int, int) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return len(q.pending)
+	return len(q.pending), q.active
 }
 
 func fingerprint(ctx context.Context, file *os.File, o domain.Options) (digest, error) {
@@ -175,12 +178,16 @@ func (s *Service) submit(ctx context.Context, input *os.File, o domain.Options, 
 
 func (s *Service) startLocked() {
 	q := &s.queue
-	if q.closed || q.active != nil || len(q.pending) == 0 {
+	if q.closed || len(q.free) == 0 || len(q.pending) == 0 {
 		return
 	}
 	f := q.pending[0]
 	q.pending = slices.Delete(q.pending, 0, 1)
-	q.active = f
+	// Reuse a warm process first. Each arrival or completion frees at most one slot.
+	last := len(q.free) - 1
+	f.worker = q.free[last]
+	q.free = q.free[:last]
+	q.active++
 	q.idle.Add(1)
 	go func() {
 		defer q.idle.Done()
@@ -237,7 +244,8 @@ func (s *Service) finish(f *flight, t domain.Transcript, err error) {
 	}
 	q.mu.Lock()
 	s.armLocked(expiry)
-	q.active = nil
+	q.free = append(q.free, f.worker)
+	q.active--
 	s.startLocked()
 	q.mu.Unlock()
 }
@@ -263,7 +271,7 @@ func (s *Service) Leave(id string) error {
 	if len(f.subscribers) == 0 {
 		f.stop()
 		delete(q.flights, f.key)
-		if q.active != f {
+		if f.worker == nil {
 			i := slices.Index(q.pending, f)
 			q.pending = slices.Delete(q.pending, i, i+1)
 			f.input.Close()
@@ -292,7 +300,7 @@ func (s *Service) Job(id string) (domain.Job, error) {
 	}
 	j := f.job
 	j.ID = id
-	if f != q.active {
+	if f.worker == nil {
 		j.Position = 1 + slices.Index(q.pending, f)
 	}
 	if j.Plan != nil {

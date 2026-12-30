@@ -175,3 +175,16 @@ func TestDiagnosticRoutes(t *testing.T) {
 		t.Fatal("GET started drain")
 	}
 }
+
+func TestInferenceOnly(t *testing.T) {
+	a := newAPI(t.TempDir(), ports.Instance{})
+	a.inferenceOnly = true
+	for _, req := range []string{"POST /v1/service/drain", "POST /v1/%73ervice/drain", "PUT /v1/models/a/b", "DELETE /v1/models/a/b", "GET /v1/doctor", "GET /v1/settings"} {
+		method, path, _ := strings.Cut(req, " ")
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+		if w.Code != http.StatusForbidden || a.draining.Load() {
+			t.Fatal(req, w.Code)
+		}
+	}
+}
